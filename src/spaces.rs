@@ -29,8 +29,8 @@ pub struct Space {
     pub rest: Map<String, Value>,
 }
 
-/// The icons a space can wear, by Search's names; Lull draws them with
-/// Segoe Fluent Icons. Names Lull can't draw show the briefcase.
+/// The icons a space can wear, by Search's names; blumi draws them with
+/// Segoe Fluent Icons. Names blumi can't draw show the briefcase.
 pub const ICONS: &[(&str, &str, &str)] = &[
     ("briefcase", "Work", "\u{E821}"),
     ("desktopcomputer", "Desktop", "\u{E7F4}"),
@@ -63,7 +63,7 @@ impl Space {
         self.id.eq_ignore_ascii_case(FIRST_ID)
     }
 
-    /// Its icon's name: its own if Lull can draw it, else a house for the
+    /// Its icon's name: its own if blumi can draw it, else a house for the
     /// first and a briefcase for any other.
     pub fn symbol(&self) -> &str {
         match self.icon.as_deref() {
@@ -125,7 +125,7 @@ impl Space {
 }
 
 /// Every space, as the user arranged them; the first made if there is none.
-/// Spaces of other profiles (a Search feature Lull doesn't have) are kept in
+/// Spaces of other profiles (a Search feature blumi doesn't have) are kept in
 /// the file but not shown.
 pub fn read() -> Vec<Space> {
     let mut list: Vec<Space> = crate::store::read_json(&crate::store::file("spaces.json")).unwrap_or_default();
@@ -213,7 +213,7 @@ mod tests {
         assert!(list[1].owns_store());
         assert_eq!(list[1].glyph(), "\u{E756}");
         assert_eq!(Space::session_file(&list[1].id), "session-7A1D2C3B-0000-4000-8000-000000000002.json");
-        // What Lull doesn't use is written back as it was.
+        // What blumi doesn't use is written back as it was.
         let back = serde_json::to_value(&list[1]).unwrap();
         assert_eq!(back["strength"], "vivid");
         assert_eq!(back["sharesSignIns"], false);

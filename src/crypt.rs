@@ -166,12 +166,12 @@ mod tests {
             let mut blob = vec![0u8; 8 + 64];
             let mut n = 0u32;
             BCryptExportKey(k, None, BCRYPT_ECCPUBLIC_BLOB, Some(&mut blob), &mut n, 0).unwrap();
-            let data = b"lull update";
+            let data = b"blumi update";
             let hash = sha256(data);
             let mut sig = vec![0u8; 64];
             BCryptSignHash(k, None, &hash, Some(&mut sig), &mut n, BCRYPT_FLAGS(0)).unwrap();
             assert!(ecdsa_p256_verify(&blob[8..72], data, &sig));
-            assert!(!ecdsa_p256_verify(&blob[8..72], b"lull updatf", &sig));
+            assert!(!ecdsa_p256_verify(&blob[8..72], b"blumi updatf", &sig));
             let _ = BCryptDestroyKey(k);
         }
         let bad = [0u8; 16];

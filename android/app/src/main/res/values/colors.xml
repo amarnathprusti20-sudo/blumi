@@ -1,0 +1,7 @@
+<resources>
+    <color name="frame">#F4F4F4</color>
+    <color name="ground">#FFFFFF</color>
+    <color name="ink">#171717</color>
+    <color name="muted">#8C8C8C</color>
+    <color name="wash">#10000000</color>
+</resources>

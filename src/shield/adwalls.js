@@ -1,5 +1,5 @@
 // Ad-blocker walls, from Search's AdWalls.swift (MIT, see LICENSE-Search).
-// Lull fills in __HOSTS__, __ANSWERED__ and __GOOGLE__ for each listed site.
+// blumi fills in __HOSTS__, __ANSWERED__ and __GOOGLE__ for each listed site.
 (function () {
   'use strict';
   if (window !== window.top) return;

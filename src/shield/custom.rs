@@ -291,7 +291,7 @@ pub(crate) fn fetch(url: &str) -> Result<Vec<u8>, String> {
     };
     unsafe {
         let session = WinHttpOpen(
-            &HSTRING::from("Lull"),
+            &HSTRING::from("blumi"),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             PCWSTR::null(),
             PCWSTR::null(),

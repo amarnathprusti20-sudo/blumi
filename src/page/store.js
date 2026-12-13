@@ -1,5 +1,5 @@
-// An "Add to Lull" button on an extension's page in the Chrome Web Store,
-// Edge Add-ons or Firefox Add-ons: Lull downloads the extension from the
+// An "Add to blumi" button on an extension's page in the Chrome Web Store,
+// Edge Add-ons or Firefox Add-ons: blumi downloads the extension from the
 // store itself (a Firefox add-on is converted).
 (() => {
   if (window.top !== window) return;
@@ -40,7 +40,7 @@
     }
     button.hidden = false;
     const added = have.has(id);
-    button.textContent = added ? 'Added to Lull' : busy === id ? 'Adding to Lull…' : 'Add to Lull';
+    button.textContent = added ? 'Added to blumi' : busy === id ? 'Adding to blumi…' : 'Add to blumi';
     button.disabled = added || busy === id;
     button.style.opacity = added ? '.7' : '1';
   };

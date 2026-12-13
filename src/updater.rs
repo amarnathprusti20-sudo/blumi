@@ -1,13 +1,13 @@
 //! Updates, after Search's Updater.swift (MIT, see LICENSE-Search): the
 //! newest release is looked for at launch and every hour, downloaded
 //! quietly, checked, and swapped in; the new version runs the next time
-//! Lull opens. Nothing restarts by itself.
+//! blumi opens. Nothing restarts by itself.
 //!
-//! Releases are GitHub Releases of this repo. Each carries lull-x64.zip
-//! (lull.exe inside) and lull-x64.zip.sig, an ECDSA P-256 signature of the
+//! Releases are GitHub Releases of this repo. Each carries blumi-x64.zip
+//! (blumi.exe inside) and blumi-x64.zip.sig, an ECDSA P-256 signature of the
 //! zip by the key whose public half is assets/update-key.pub. A zip whose
 //! signature doesn't check is never opened. Windows lets a running exe be
-//! renamed, not overwritten: the running one becomes lull.exe.old (removed
+//! renamed, not overwritten: the running one becomes blumi.exe.old (removed
 //! at the next start) and the new one takes its name.
 
 use std::path::PathBuf;
@@ -15,8 +15,8 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 
-pub const REPO: &str = "amarnathprusti20-sudo/lull";
-pub const ASSET: &str = "lull-x64.zip";
+pub const REPO: &str = "amarnathprusti20-sudo/blumi";
+pub const ASSET: &str = "blumi-x64.zip";
 /// The public key, x then y, as hex; empty: updates are off in this build.
 const KEY_HEX: &str = include_str!("../assets/update-key.pub");
 
@@ -75,9 +75,9 @@ pub fn why_off() -> Option<String> {
         return Some("Run from where it was built: updates come to installed copies".into());
     }
     let dir = exe.parent()?;
-    let probe = dir.join(".lull-write-test");
+    let probe = dir.join(".blumi-write-test");
     if std::fs::write(&probe, b"").is_err() {
-        return Some("Lull's folder can't be written to: reinstall it for your account only".into());
+        return Some("blumi's folder can't be written to: reinstall it for your account only".into());
     }
     let _ = std::fs::remove_file(probe);
     None
@@ -116,8 +116,8 @@ pub fn check(hwnd: isize) {
         let result = run();
         let now = crate::sync::now();
         set(match result {
-            Ok(None) => Status { state: "current".into(), detail: format!("Lull {} is the newest", version()), ready: None, checked: now },
-            Ok(Some(v)) => Status { state: "ready".into(), detail: format!("Lull {v} starts the next time Lull opens"), ready: Some(v), checked: now },
+            Ok(None) => Status { state: "current".into(), detail: format!("blumi {} is the newest", version()), ready: None, checked: now },
+            Ok(Some(v)) => Status { state: "ready".into(), detail: format!("blumi {v} starts the next time blumi opens"), ready: Some(v), checked: now },
             Err(why) => Status { state: "failed".into(), detail: why, ready: None, checked: now },
         });
         unsafe {
@@ -158,7 +158,7 @@ fn run() -> Result<Option<String>, String> {
     let exe_bytes = {
         use std::io::Read;
         let mut a = zip::ZipArchive::new(std::io::Cursor::new(&zip)).map_err(|_| "The download didn't open".to_string())?;
-        let mut f = a.by_name("lull.exe").map_err(|_| "The download has no lull.exe".to_string())?;
+        let mut f = a.by_name("blumi.exe").map_err(|_| "The download has no blumi.exe".to_string())?;
         let mut b = Vec::new();
         f.read_to_end(&mut b).map_err(|_| "The download didn't open".to_string())?;
         b
@@ -166,7 +166,7 @@ fn run() -> Result<Option<String>, String> {
     if exe_bytes.len() < 100_000 || &exe_bytes[..2] != b"MZ" {
         return Err("The download isn't a program".into());
     }
-    let exe = exe().ok_or("Lull's own place is unknown")?;
+    let exe = exe().ok_or("blumi's own place is unknown")?;
     let new = exe.with_extension("exe.new");
     let old = exe.with_extension("exe.old");
     std::fs::write(&new, &exe_bytes).map_err(|e| format!("Couldn't save the update ({e})"))?;
@@ -196,12 +196,12 @@ fn decode_sig(b: &[u8]) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
 
-    /// With LULL_SIGNCHECK naming a file and its .sig beside it: that the
+    /// With BLUMI_SIGNCHECK naming a file and its .sig beside it: that the
     /// built-in key accepts it.
     #[test]
     #[ignore]
     fn signed_file() {
-        let path = std::env::var("LULL_SIGNCHECK").unwrap();
+        let path = std::env::var("BLUMI_SIGNCHECK").unwrap();
         let data = std::fs::read(&path).unwrap();
         let sig = decode_sig(&std::fs::read(format!("{path}.sig")).unwrap()).unwrap();
         assert!(crate::crypt::ecdsa_p256_verify(&key().unwrap(), &data, &sig));

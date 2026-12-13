@@ -1,4 +1,4 @@
-//! lull://memory: private memory per WebView2 process (PLAN.md's RAM
+//! blumi://memory: private memory per WebView2 process (PLAN.md's RAM
 //! strategy, point 7), so each milestone can be measured the same way.
 
 use crate::engine::{ProcessReport, private_bytes};
@@ -25,7 +25,7 @@ pub fn page(mut procs: Vec<ProcessReport>, tabs: TabCounts) -> String {
     procs.sort_by(|a, b| order(a.kind).cmp(&order(b.kind)).then(b.private.cmp(&a.private)));
     let total = own + procs.iter().map(|p| p.private).sum::<u64>();
 
-    let mut rows = format!("<tr><td>Lull</td><td>{}</td><td class=n>{}</td></tr>", std::process::id(), mb(own));
+    let mut rows = format!("<tr><td>blumi</td><td>{}</td><td class=n>{}</td></tr>", std::process::id(), mb(own));
     for p in &procs {
         rows += &format!("<tr><td>{}</td><td>{}</td><td class=n>{}</td></tr>", p.kind, p.pid, mb(p.private));
     }
@@ -57,7 +57,7 @@ tfoot td{{font-weight:600;border:0}}
 pub fn not_found(uri: &str) -> String {
     format!(
         r#"<!DOCTYPE html><html><head><meta charset=utf-8><title>Not found</title><meta name=color-scheme content="light dark"></head>
-<body style="font:14px 'Segoe UI',sans-serif;margin:32px"><p>Lull has no page at {}.</p></body></html>"#,
+<body style="font:14px 'Segoe UI',sans-serif;margin:32px"><p>blumi has no page at {}.</p></body></html>"#,
         esc(uri)
     )
 }

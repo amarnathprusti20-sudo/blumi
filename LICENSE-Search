@@ -1,6 +1,6 @@
-Parts of Lull are taken or ported from Search for Mac by Office Commun
+Parts of blumi are taken or ported from Search for Mac by Office Commun
 (https://github.com/driceroland/Search), used under the MIT License below.
-The Search name and app icon belong to Office Commun and are not used by Lull.
+The Search name and app icon belong to Office Commun and are not used by blumi.
 
 Ported so far:
 - Copy Clean Link rules (tracking parameter lists and cleaning logic)

@@ -56,7 +56,7 @@ thread_local! {
     static POSTED: Cell<bool> = const { Cell::new(false) };
     /// The view under the pointer, so cursor changes apply at once.
     pub static HOVER: Cell<ViewId> = const { Cell::new(u64::MAX) };
-    /// The tab being pointed at to hide things: its Ctrl+Z and Esc are Lull's.
+    /// The tab being pointed at to hide things: its Ctrl+Z and Esc are blumi's.
     static PICKING: Cell<ViewId> = const { Cell::new(u64::MAX) };
 }
 
@@ -64,7 +64,7 @@ pub fn set_picking(id: Option<ViewId>) {
     PICKING.with(|p| p.set(id.unwrap_or(u64::MAX)));
 }
 
-/// What a key pressed in view `id` means: Lull's shortcuts, and while that
+/// What a key pressed in view `id` means: blumi's shortcuts, and while that
 /// view is being pointed at to hide things, its Ctrl+Z and Esc too.
 pub fn command_for(id: ViewId, key: KeyPress) -> Option<shortcuts::Command> {
     if PICKING.with(|p| p.get()) == id && !key.alt && !key.shift {

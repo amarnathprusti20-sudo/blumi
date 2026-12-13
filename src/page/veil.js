@@ -1,5 +1,5 @@
 // Hide page elements: the pointing mode and the marks that keep things hidden,
-// from Search for Mac's Curtain.swift (MIT, see LICENSE-Search). Lull's
+// from Search for Mac's Curtain.swift (MIT, see LICENSE-Search). blumi's
 // changes: messages go through chrome.webview, Esc ends pointing, Segoe UI.
 (function () {
   if (window.__officeVeil) return;

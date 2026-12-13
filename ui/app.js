@@ -1,4 +1,4 @@
-// Lull's window UI: the tab column or strip, the address field and menus.
+// blumi's window UI: the tab column or strip, the address field and menus.
 // Behaviour follows Search for Mac (MIT, see LICENSE-Search). Rust owns the
 // state; this page draws it and reports clicks, keys and where things are.
 'use strict';
@@ -52,6 +52,15 @@ const sidebar = () => !!P('sidebar');
 
 // ---------------------------------------------------------------- render
 
+/// The font chosen in Settings, over Windows' own; a name that could break
+/// out of the rule is ignored.
+function useFont(name) {
+  const ok = typeof name === 'string' && /^[\p{L}\p{N} ._&+()-]{1,64}$/u.test(name);
+  const want = ok ? `"${name}", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif` : '';
+  const root = document.documentElement.style;
+  if (root.getPropertyValue('--font') !== want) want ? root.setProperty('--font', want) : root.removeProperty('--font');
+}
+
 function render() {
   if (!S) return;
   const b = document.body.classList;
@@ -65,6 +74,7 @@ function render() {
   b.toggle('compact', !!P('tabs.compact'));
   b.toggle('contrast', !!P('tabs.highContrast'));
   b.toggle('dim', !!P('tabs.sleep.dim'));
+  useFont(P('font'));
 
   placeHole();
   renderHelm();
@@ -130,7 +140,7 @@ function helmDoors() {
   return out.concat(extDoors(), [moreDoor()]);
 }
 
-// Windows has no menu bar for Lull's commands, as the Mac does: they are
+// Windows has no menu bar for blumi's commands, as the Mac does: they are
 // here, with their keys.
 function moreDoor() {
   const d = door('\uE712', 'more', null, 'More');
@@ -1534,17 +1544,17 @@ function renderSpread() {
         r.onclick = () => post({ t: 'spreadGo', id: t.id });
         if (!t.pin && !t.private && !t.blank) {
           r.draggable = true;
-          r.addEventListener('dragstart', e => { e.dataTransfer.setData('text/x-lull-tab', String(t.id)); e.dataTransfer.effectAllowed = 'move'; });
+          r.addEventListener('dragstart', e => { e.dataTransfer.setData('text/x-blumi-tab', String(t.id)); e.dataTransfer.effectAllowed = 'move'; });
         }
         list.append(r);
       }
       if (!row.tabs.length) list.append(el('div', 'pnone', 'No tabs'));
       p.append(list);
-      p.addEventListener('dragover', e => { if (e.dataTransfer.types.includes('text/x-lull-tab')) { e.preventDefault(); p.classList.add('drop'); } });
+      p.addEventListener('dragover', e => { if (e.dataTransfer.types.includes('text/x-blumi-tab')) { e.preventDefault(); p.classList.add('drop'); } });
       p.addEventListener('dragleave', () => p.classList.remove('drop'));
       p.addEventListener('drop', e => {
         p.classList.remove('drop');
-        const id = Number(e.dataTransfer.getData('text/x-lull-tab'));
+        const id = Number(e.dataTransfer.getData('text/x-blumi-tab'));
         if (id) { e.preventDefault(); post({ t: 'toSpace', id, space: sp.id }); }
       });
       return p;
@@ -2170,7 +2180,7 @@ function bmIcon(url) {
   const span = el('span', 'bmicon');
   let host = ''; try { host = new URL(url).hostname.toLowerCase(); } catch { }
   if (host) {
-    const im = el('img'); im.src = `https://lull-icons.example/${host}.png`;
+    const im = el('img'); im.src = `https://blumi-icons.example/${host}.png`;
     im.onerror = () => { im.remove(); span.textContent = host.replace(/^www\./, '').charAt(0).toUpperCase(); };
     span.append(im);
   }

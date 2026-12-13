@@ -1,13 +1,13 @@
 [package]
-name = "lull-browser"
-version = "0.1.10"
+name = "blumi-browser"
+version = "0.1.11"
 edition = "2024"
-description = "Lull: a small, quiet, low-RAM browser for Windows"
+description = "blumi: a small, quiet, low-RAM browser for Windows"
 license = "MIT"
 publish = false
 
 [[bin]]
-name = "lull"
+name = "blumi"
 path = "src/main.rs"
 
 [dependencies]

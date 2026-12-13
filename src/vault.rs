@@ -1,7 +1,7 @@
-//! Passwords: Lull's own vault in Windows Credential Manager, after
+//! Passwords: blumi's own vault in Windows Credential Manager, after
 //! Search's Vault.swift (MIT, see LICENSE-Search), which keeps them in the
 //! macOS keychain under the app's own name. Each password is a generic
-//! credential named `Lull/<site>/<account>`, protected by the Windows
+//! credential named `blumi/<site>/<account>`, protected by the Windows
 //! account; nothing of it is written anywhere else, and nothing is logged.
 //! A list holds sites and accounts only: a secret is read one at a time,
 //! when it is filled or shown.
@@ -13,7 +13,7 @@ use windows::Win32::Security::Credentials::{
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
-const PREFIX: &str = "Lull/";
+const PREFIX: &str = "blumi/";
 
 #[derive(Clone, Debug, serde::Serialize, PartialEq)]
 pub struct Entry {
@@ -61,7 +61,7 @@ pub fn list() -> Vec<Entry> {
         for i in 0..count as usize {
             let c = &**creds.add(i);
             // A password saved without a user name has no UserName at all:
-            // reading through that empty pointer is what crashed Lull.
+            // reading through that empty pointer is what crashed blumi.
             let text = |p: windows::core::PWSTR| if p.is_null() { String::new() } else { p.to_string().unwrap_or_default() };
             let name = text(c.TargetName);
             let account = text(c.UserName);
@@ -77,14 +77,14 @@ pub fn list() -> Vec<Entry> {
 
 #[cfg(test)]
 mod probe {
-    /// LULL_CSV: a password export; says for each row whether the vault has
-    /// it already (never a password). With LULL_APPLY=new, saves the new ones.
+    /// BLUMI_CSV: a password export; says for each row whether the vault has
+    /// it already (never a password). With BLUMI_APPLY=new, saves the new ones.
     #[test]
     #[ignore]
     fn csv_against_vault() {
-        let path = std::env::var("LULL_CSV").unwrap();
+        let path = std::env::var("BLUMI_CSV").unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
-        let apply = std::env::var("LULL_APPLY").unwrap_or_default();
+        let apply = std::env::var("BLUMI_APPLY").unwrap_or_default();
         let (mut new, mut same, mut diff, mut saved) = (0, 0, 0, 0);
         for (site, user, pass) in crate::import::passwords_csv(&text) {
             let state = match super::get(&site, &user) {
@@ -103,7 +103,7 @@ mod probe {
     #[test]
     #[ignore]
     fn sites_like() {
-        let want = std::env::var("LULL_SITE").unwrap_or_default();
+        let want = std::env::var("BLUMI_SITE").unwrap_or_default();
         for e in super::list().into_iter().filter(|e| e.site.contains(&want)) {
             println!("{} | account {}", e.site, if e.account.is_empty() { "(none)" } else { "set" });
         }
@@ -145,7 +145,7 @@ pub fn save(site: &str, account: &str, password: &str) -> bool {
     }
     let name: Vec<u16> = target(site, account).encode_utf16().chain([0]).collect();
     let user: Vec<u16> = account.encode_utf16().chain([0]).collect();
-    let comment: Vec<u16> = "Saved by Lull".encode_utf16().chain([0]).collect();
+    let comment: Vec<u16> = "Saved by blumi".encode_utf16().chain([0]).collect();
     let mut blob = password.as_bytes().to_vec();
     let cred = CREDENTIALW {
         Flags: CRED_FLAGS(0),
@@ -165,6 +165,39 @@ pub fn save(site: &str, account: &str, password: &str) -> bool {
 
 pub fn delete(site: &str, account: &str) -> bool {
     unsafe { CredDeleteW(PCWSTR(HSTRING::from(target(site, account)).as_ptr()), CRED_TYPE_GENERIC, None).is_ok() }
+}
+
+/// Passwords saved when the browser was called Lull ("Lull/<site>/<account>"),
+/// moved to blumi's name; each old one is removed once its copy is kept.
+pub fn adopt_old_name() {
+    const OLD: &str = "Lull/";
+    unsafe {
+        let mut count = 0u32;
+        let mut creds: *mut *mut CREDENTIALW = std::ptr::null_mut();
+        if CredEnumerateW(&HSTRING::from(format!("{OLD}*")), Some(CRED_ENUMERATE_FLAGS(0)), &mut count, &mut creds).is_err() {
+            return;
+        }
+        let text = |p: PWSTR| if p.is_null() { String::new() } else { p.to_string().unwrap_or_default() };
+        let mut moved = Vec::new();
+        for i in 0..count as usize {
+            let c = &**creds.add(i);
+            let name = text(c.TargetName);
+            let account = text(c.UserName);
+            let Some(rest) = name.strip_prefix(OLD) else { continue };
+            let site = rest.strip_suffix(&format!("/{account}")).unwrap_or(rest).to_string();
+            let mut blob = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize).to_vec();
+            if let Ok(pass) = std::str::from_utf8(&blob) {
+                if save(&site, &account, pass) {
+                    moved.push(name);
+                }
+            }
+            blob.iter_mut().for_each(|b| *b = 0);
+        }
+        CredFree(creds as *const _);
+        for name in moved {
+            let _ = CredDeleteW(PCWSTR(HSTRING::from(name).as_ptr()), CRED_TYPE_GENERIC, None);
+        }
+    }
 }
 
 /// Sites the user said never to offer saving for.
@@ -189,7 +222,7 @@ mod tests {
 
     #[test]
     fn round_trip() {
-        let site = "https://lull-vault-test.invalid";
+        let site = "https://blumi-vault-test.invalid";
         assert!(save(site, "me@example.com", "s3cret-ü"));
         assert!(accounts(site).iter().any(|e| e.account == "me@example.com"));
         assert_eq!(get(site, "me@example.com").as_deref(), Some("s3cret-ü"));

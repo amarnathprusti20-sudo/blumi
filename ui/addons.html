@@ -39,11 +39,11 @@
 <body>
 <main>
   <h1>Find Extensions</h1>
-  <p class="lede">Search Firefox Add-ons and the Chrome Web Store in one place. Firefox add-ons are converted to work in Lull when you add them.</p>
+  <p class="lede">Search Firefox Add-ons and the Chrome Web Store in one place. Firefox add-ons are converted to work in blumi when you add them.</p>
   <form id="f"><input id="q" type="search" placeholder="Search extensions, like “dark mode” or “password”" autofocus autocomplete="off"><button class="go">Search</button></form>
 
   <div class="chrome">
-    <div class="text"><b id="chromeTitle">Chrome Web Store</b><span>Opens the store here. Each extension's page gets an “Add to Lull” button.</span></div>
+    <div class="text"><b id="chromeTitle">Chrome Web Store</b><span>Opens the store here. Each extension's page gets an “Add to blumi” button.</span></div>
     <button id="chromeGo">Open the Chrome Web Store</button>
   </div>
 
@@ -55,7 +55,7 @@
 'use strict';
 const $ = s => document.querySelector(s);
 const post = m => window.chrome && chrome.webview && chrome.webview.postMessage(m);
-let have = new Set();      // Firefox slugs already in Lull
+let have = new Set();      // Firefox slugs already in blumi
 let busy = new Set();
 let shown = [];
 
@@ -77,7 +77,7 @@ function render() {
     row.append(el('span', 'grow', users + rating));
     const more = el('a', null, 'Details'); more.href = a.url; row.append(more);
     const added = have.has(a.slug);
-    const b = el('button', added ? '' : 'add', added ? 'Added' : busy.has(a.slug) ? 'Adding…' : 'Add to Lull');
+    const b = el('button', added ? '' : 'add', added ? 'Added' : busy.has(a.slug) ? 'Adding…' : 'Add to blumi');
     b.disabled = added || busy.has(a.slug);
     b.onclick = () => { busy.add(a.slug); render(); post({ t: 'extAdd', link: `https://addons.mozilla.org/firefox/addon/${a.slug}/` }); };
     row.append(b);
@@ -124,7 +124,7 @@ $('#chromeGo').onclick = () => {
   location.href = q ? 'https://chromewebstore.google.com/search/' + encodeURIComponent(q) : 'https://chromewebstore.google.com/category/extensions';
 };
 
-// Lull says which extensions it has, and how an add went.
+// blumi says which extensions it has, and how an add went.
 if (window.chrome && chrome.webview) chrome.webview.addEventListener('message', e => {
   const m = typeof e.data === 'string' ? JSON.parse(e.data) : e.data;
   if (m.t === 'extHave') {

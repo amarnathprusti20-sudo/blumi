@@ -1,0 +1,6 @@
+<resources>
+    <style name="blumi" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/frame</item>
+        <item name="android:colorAccent">@color/ink</item>
+    </style>
+</resources>

@@ -1,13 +1,13 @@
 // After Search for Mac's Forms.swift by Office Commun (MIT, see LICENSE-Search):
 // whether there is a sign-in on the page, and when one has just been sent,
-// so its password can be offered a place in Lull's vault. Filling goes
+// so its password can be offered a place in blumi's vault. Filling goes
 // through the field's own setter and fires the events a keystroke would.
 (function () {
-  if (window !== window.top || window.__lullForms) return;
+  if (window !== window.top || window.__blumiForms) return;
   var send = window.chrome && window.chrome.webview && window.chrome.webview.postMessage.bind(window.chrome.webview);
   if (!send) return;
   var forms = {};
-  Object.defineProperty(window, '__lullForms', { value: forms });
+  Object.defineProperty(window, '__blumiForms', { value: forms });
   function passwordBox(el) {
     if (!el || el.tagName !== 'INPUT') return false;
     var kind = (el.type || '').toLowerCase();
@@ -99,7 +99,7 @@
     box.dispatchEvent(new Event('input', { bubbles: true }));
     box.dispatchEvent(new Event('change', { bubbles: true }));
   }
-  // Lull's fill, from the sign-in card: the account and, where there is a
+  // blumi's fill, from the sign-in card: the account and, where there is a
   // password box shown, the password.
   forms.fill = function (user, pass) {
     var pws = inputs().filter(function (b) { return passwordBox(b) && shown(b); });
@@ -113,6 +113,6 @@
     if (pw) { put(pw, pass); touched.add(pw); lastPw = pw; sent = (user || '') + '\n' + pass; }
     return !!(pw || u);
   };
-  // The page cannot swap Lull's fill for its own.
+  // The page cannot swap blumi's fill for its own.
   Object.freeze(forms);
 })();

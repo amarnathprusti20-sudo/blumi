@@ -177,6 +177,12 @@ pub struct Prefs {
     /// Settings in its own small window (Search's way) rather than a tab.
     #[serde(rename = "settings.window", default)]
     pub settings_window: bool,
+    /// The font blumi's own tabs, menus and pages use; empty: Windows' own.
+    #[serde(rename = "font", default)]
+    pub font: String,
+    /// That font on websites too, over their own (off unless turned on).
+    #[serde(rename = "font.pages", default)]
+    pub font_pages: bool,
     /// The folder synced through (Search's sync.folder); empty: off.
     #[serde(rename = "sync.folder", default)]
     pub sync_folder: String,

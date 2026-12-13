@@ -2,7 +2,7 @@
 //! AtRest, Engine and CleanLink (MIT, see LICENSE-Search).
 
 /// Schemes a tab can show itself.
-const OURS: [&str; 6] = ["http", "https", "file", "about", "data", "lull"];
+const OURS: [&str; 6] = ["http", "https", "file", "about", "data", "blumi"];
 
 /// Search engines and their templates. `%s` is replaced with the words.
 pub const ENGINES: [(&str, &str, &str); 8] = [
@@ -184,7 +184,7 @@ fn looks_like_host(host: &str) -> bool {
     ok && tld.chars().count() >= 2 && tld.chars().all(|c| c.is_alphabetic())
 }
 
-/// The parts of an http(s)-like address Lull needs.
+/// The parts of an http(s)-like address blumi needs.
 #[derive(Debug, PartialEq)]
 pub struct Parts<'a> {
     pub scheme: &'a str,

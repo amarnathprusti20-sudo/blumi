@@ -1,4 +1,4 @@
-"""Signs a release file for Lull's updater: ECDSA P-256 over SHA-256, the
+"""Signs a release file for blumi's updater: ECDSA P-256 over SHA-256, the
 signature written beside it as <file>.sig (r and s, 64 bytes, as hex).
 
 The private key comes from the LULL_UPDATE_KEY environment variable (a

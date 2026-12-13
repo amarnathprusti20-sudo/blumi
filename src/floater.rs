@@ -1,4 +1,4 @@
-//! Floating video: a small window above every other, Lull's own, that a
+//! Floating video: a small window above every other, blumi's own, that a
 //! playing video's page is moved into when you leave its tab. The page is
 //! the same page: only everything but the video is made invisible, and the
 //! web view changes windows, so the video never stops. After Search's
@@ -60,7 +60,7 @@ impl Floater {
             let class = WNDCLASSW {
                 lpfnWndProc: Some(proc),
                 hInstance: instance.into(),
-                lpszClassName: w!("LullFloat"),
+                lpszClassName: w!("blumiFloat"),
                 hCursor: LoadCursorW(None, IDC_ARROW)?,
                 style: CS_DBLCLKS,
                 ..Default::default()
@@ -76,7 +76,7 @@ impl Floater {
             let m = (12.0 * s).round() as i32;
             let hwnd = CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
-                w!("LullFloat"),
+                w!("blumiFloat"),
                 w!("Video"),
                 WS_POPUP | WS_THICKFRAME,
                 work.right - w - m,

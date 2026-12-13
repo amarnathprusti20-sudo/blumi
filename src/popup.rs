@@ -1,7 +1,7 @@
 //! Small windows for sized website pop-ups (a "Sign in with…" box, a
 //! checkout), after the original's "Open sized pop-ups in small windows":
-//! the page under a thin band showing its site, with Lull's own doors.
-//! The band is a small Lull page; the site's page is a windowed web view.
+//! the page under a thin band showing its site, with blumi's own doors.
+//! The band is a small blumi page; the site's page is a windowed web view.
 
 use windows::{
     Win32::{
@@ -41,7 +41,7 @@ impl Popup {
             let class = WNDCLASSW {
                 lpfnWndProc: Some(crate::window::popup_proc),
                 hInstance: instance.into(),
-                lpszClassName: w!("LullPopup"),
+                lpszClassName: w!("blumiPopup"),
             hIcon: crate::window::app_icon(),
                 hCursor: LoadCursorW(None, IDC_ARROW)?,
                 ..Default::default()
@@ -61,7 +61,7 @@ impl Popup {
             let url = request.as_ref().map(|r| r.uri.clone()).unwrap_or_else(|| start.to_string());
             let hwnd = CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
-                w!("LullPopup"),
+                w!("blumiPopup"),
                 &HSTRING::from(host_of(&url)),
                 WS_OVERLAPPEDWINDOW,
                 x,

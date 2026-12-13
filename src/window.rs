@@ -1,4 +1,4 @@
-//! The main window: no Windows title bar (Lull's UI draws the band and the
+//! The main window: no Windows title bar (blumi's UI draws the band and the
 //! minimise/maximise/close buttons), mouse input forwarded to whichever view
 //! is under the pointer, and the Settings window's messages.
 
@@ -63,7 +63,7 @@ pub const TIMER_UPDATE: usize = 12;
 const TIMER_SLEEP: usize = 4;
 #[cfg(not(debug_assertions))]
 const SLEEP_TICK: u32 = 60_000;
-/// Debug builds look every 5 seconds, for LULL_SLEEP_SECS.
+/// Debug builds look every 5 seconds, for BLUMI_SLEEP_SECS.
 #[cfg(debug_assertions)]
 const SLEEP_TICK: u32 = 5_000;
 
@@ -89,17 +89,17 @@ struct Placement {
     max: bool,
 }
 
-/// Hands `links` to a Lull already running (WM_COPYDATA) and brings its
+/// Hands `links` to a blumi already running (WM_COPYDATA) and brings its
 /// window forward. False when there is none.
 pub fn hand_to_running(links: &[String]) -> bool {
     use windows::Win32::System::DataExchange::COPYDATASTRUCT;
     unsafe {
-        let Ok(other) = FindWindowW(w!("LullMainWindow"), None) else { return false };
+        let Ok(other) = FindWindowW(w!("blumiMainWindow"), None) else { return false };
         if other.0.is_null() {
             return false;
         }
         let text: Vec<u16> = links.join("\n").encode_utf16().collect();
-        let data = COPYDATASTRUCT { dwData: LULL_LINKS, cbData: (text.len() * 2) as u32, lpData: text.as_ptr() as *mut _ };
+        let data = COPYDATASTRUCT { dwData: BLUMI_LINKS, cbData: (text.len() * 2) as u32, lpData: text.as_ptr() as *mut _ };
         let _ = SendMessageW(other, WM_COPYDATA, Some(WPARAM(0)), Some(LPARAM(&data as *const _ as isize)));
         if IsIconic(other).as_bool() {
             let _ = ShowWindow(other, SW_RESTORE);
@@ -109,14 +109,14 @@ pub fn hand_to_running(links: &[String]) -> bool {
     }
 }
 
-/// Whether this is the only lull.exe starting or running. Held until the
+/// Whether this is the only blumi.exe starting or running. Held until the
 /// process ends, so two started together (several links opened at once)
 /// cannot both open a window and overwrite each other's files.
 pub fn claim_instance() -> bool {
     use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
     use windows::Win32::System::Threading::CreateMutexW;
     unsafe {
-        match CreateMutexW(None, false, w!("Local\\LullBrowserInstance")) {
+        match CreateMutexW(None, false, w!("Local\\blumiBrowserInstance")) {
             Ok(h) => {
                 let _ = h; // never closed: Windows lets go of it when the process ends
                 GetLastError() != ERROR_ALREADY_EXISTS
@@ -126,10 +126,10 @@ pub fn claim_instance() -> bool {
     }
 }
 
-/// WM_COPYDATA's mark for links handed over by another lull.exe.
-const LULL_LINKS: usize = 0x4C554C4C;
+/// WM_COPYDATA's mark for links handed over by another blumi.exe.
+const BLUMI_LINKS: usize = 0x4C554C4C;
 
-/// Lull's icon, from lull.exe's own resources (build.rs): the windows'
+/// blumi's icon, from blumi.exe's own resources (build.rs): the windows'
 /// title bars and the taskbar.
 pub fn app_icon() -> HICON {
     unsafe {
@@ -145,7 +145,7 @@ pub fn create() -> Result<HWND> {
             style: CS_DBLCLKS,
             lpfnWndProc: Some(main_proc),
             hInstance: instance.into(),
-            lpszClassName: w!("LullMainWindow"),
+            lpszClassName: w!("blumiMainWindow"),
             hIcon: crate::window::app_icon(),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             ..Default::default()
@@ -158,8 +158,8 @@ pub fn create() -> Result<HWND> {
         };
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
-            w!("LullMainWindow"),
-            w!("Lull"),
+            w!("blumiMainWindow"),
+            w!("blumi"),
             WS_OVERLAPPEDWINDOW,
             x,
             y,
@@ -307,7 +307,7 @@ fn send(app: &App, t: Target, m: Mouse, keys: u32, p: POINT) {
         v.send_mouse(m, keys, app.local(t, p));
     }
     // WebView2 gives the page no pointerleave for a forwarded leave, so the
-    // UI hears it from Lull: the slid-out sidebar can then fold away.
+    // UI hears it from blumi: the slid-out sidebar can then fold away.
     if matches!((t, m), (Target::Ui, Mouse::Leave)) {
         if let Some(ui) = &app.ui {
             let _ = ui.post_json(r#"{"t":"mouseOut"}"#);
@@ -673,7 +673,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             }
             WM_COPYDATA => {
                 let data = &*(lparam.0 as *const windows::Win32::System::DataExchange::COPYDATASTRUCT);
-                if data.dwData == LULL_LINKS && !data.lpData.is_null() {
+                if data.dwData == BLUMI_LINKS && !data.lpData.is_null() {
                     let words = std::slice::from_raw_parts(data.lpData as *const u16, data.cbData as usize / 2);
                     let links: Vec<String> = String::from_utf16_lossy(words).split('\n').filter(|l| !l.trim().is_empty()).map(str::to_string).collect();
                     with_app(|app| {
@@ -767,7 +767,7 @@ fn paint_frame(hwnd: HWND, wparam: WPARAM) {
     }
 }
 
-/// Lull's small windows (Settings, pop-ups) draw their own title band: no
+/// blumi's small windows (Settings, pop-ups) draw their own title band: no
 /// caption, the top few pixels left to the window for resizing.
 fn own_frame(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
     unsafe {
@@ -870,7 +870,7 @@ pub extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
     }
 }
 
-/// Debug test runs (LULL_QUIET): show the window without activating it,
+/// Debug test runs (BLUMI_QUIET): show the window without activating it,
 /// moved to a monitor other than the primary one if there is one, at the
 /// bottom of the z-order.
 pub fn show_quietly(hwnd: HWND) {

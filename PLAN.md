@@ -1,6 +1,6 @@
-# Lull: build plan
+# blumi: build plan
 
-Lull is a small, quiet browser for Windows. It ports the design and features of
+blumi is a small, quiet browser for Windows. It ports the design and features of
 Search (the Mac browser by Office Commun, MIT licensed) and is tuned to use as
 little RAM as possible.
 
@@ -10,12 +10,12 @@ moving on.
 
 ## Ground rules
 
-- **Name and branding.** The app is called Lull. Do not use the name "Search" or
+- **Name and branding.** The app is called blumi. Do not use the name "Search" or
   Search's app icon anywhere user facing. Office Commun reserves both.
-- **Licence.** Lull is MIT. Any code, block rules, scripts or design taken from
+- **Licence.** blumi is MIT. Any code, block rules, scripts or design taken from
   Search keep its MIT notice in `LICENSE-Search`, shipped next to the exe.
-- **Crate name.** `lull-browser` (the name `lull` is taken on crates.io).
-  The binary is `lull.exe`.
+- **Crate name.** `blumi-browser` (the name `blumi` is taken on crates.io).
+  The binary is `blumi.exe`.
 - **Default search engine.** Google, switchable in settings (Bing, DuckDuckGo,
   Brave Search, custom URL).
 - **References.**
@@ -41,8 +41,8 @@ moving on.
 - Browser UI (sidebar, address field, Ctrl+K switcher, settings) is a small local
   HTML/CSS/JS page hosted in its own WebView2 in the same environment, served via
   `SetVirtualHostNameToFolderMapping`. It talks to Rust through `postMessage`.
-- Storage: small JSON files in `%LOCALAPPDATA%\Lull\`
-- Passwords: Lull's own vault in Windows Credential Manager, protected by the
+- Storage: small JSON files in `%LOCALAPPDATA%\blumi\`
+- Passwords: blumi's own vault in Windows Credential Manager, protected by the
   Windows account, with Search's save and fill offers (changed in M4 planning:
   WebView2's own store can't take imported passwords)
 - Ad blocking: Brave's `adblock` crate (adblock-rust)
@@ -65,7 +65,7 @@ moving on.
    `--process-per-site` and `--enable-low-end-device-mode`.
 6. **Settings** expose the sleep timer (5 min to never) for people who want it
    more or less aggressive.
-7. **Measure it.** Add a hidden `lull://memory` page that lists private MB per
+7. **Measure it.** Add a hidden `blumi://memory` page that lists private MB per
    WebView2 process, so every milestone can be compared against Search ports.
 
 Target: empty window under 60 MB private memory total, and noticeably less than
@@ -110,18 +110,18 @@ aidma123's port with the same 6 tabs open.
 ### Sync
 - No iCloud
 - Folder sync: the user picks a folder (OneDrive, Dropbox, Google Drive).
-  Inside it Lull uses Search's own `Search Sync` folder and file format, so
-  a Mac running Search shares it (the name is on disk only, never in Lull's UI).
+  Inside it blumi uses Search's own `Search Sync` folder and file format, so
+  a Mac running Search shares it (the name is on disk only, never in blumi's UI).
   Spaces, pins, bookmarks and settings sync. Use Search's file format where
   possible so a Mac running Search can read the same folder.
 
 ### Extensions
 - Load unpacked extensions through WebView2's browser extension API
   (`AreBrowserExtensionsEnabled`, `AddBrowserExtensionAsync`)
-- **Extension converter** (Lull specific):
+- **Extension converter** (blumi specific):
   1. User pastes a Chrome Web Store link or extension ID, or drops a `.crx`/zip
-  2. Lull downloads the CRX, strips the header and unpacks it to
-     `%LOCALAPPDATA%\Lull\Extensions\<id>\`
+  2. blumi downloads the CRX, strips the header and unpacks it to
+     `%LOCALAPPDATA%\blumi\Extensions\<id>\`
   3. It reads `manifest.json` and checks every permission and API against what
      WebView2 supports
   4. It shows a report: works, works with limits, will not work
@@ -131,7 +131,7 @@ aidma123's port with the same 6 tabs open.
      "check for update"
 - **Firefox extensions** (added 2026-12-09): the same converter takes a Firefox
   add-on (an addons.mozilla.org link or a dropped `.xpi`):
-  1. Lull downloads the `.xpi` (a plain zip) and unpacks it next to the
+  1. blumi downloads the `.xpi` (a plain zip) and unpacks it next to the
      Chrome ones
   2. It rewrites `manifest.json` into Chrome's form: drops
      `browser_specific_settings`, turns Firefox's background scripts into what
@@ -143,23 +143,23 @@ aidma123's port with the same 6 tabs open.
 
 ## Milestones
 
-Each milestone ends with: build for x64, run on the laptop, check `lull://memory`,
+Each milestone ends with: build for x64, run on the laptop, check `blumi://memory`,
 commit, tag.
 
 | # | Milestone | Done when |
 |---|---|---|
 | 0 | Skeleton | A Rust window opens one WebView2 tab at google.com |
 | 1 | Tabs and UI | Sidebar/top tabs, address field, new/close/switch tabs, session restore with lazy tabs |
-| 2 | RAM | Memory target, sleeping tabs, flags, `lull://memory` page, settings for sleep timer |
+| 2 | RAM | Memory target, sleeping tabs, flags, `blumi://memory` page, settings for sleep timer |
 | 3 | Ad blocking | Search's rules on by default, uBO lists optional, per-site pause |
-| 4 | Core Search features | Spaces (with Search's extras), pins, folders, tab groups, Ctrl+K, split view, reader, floating video (Lull's own window), element hiding, private tabs |
+| 4 | Core Search features | Spaces (with Search's extras), pins, folders, tab groups, Ctrl+K, split view, reader, floating video (blumi's own window), element hiding, private tabs |
 | 5 | Data | Import from other browsers, folder sync, passwords |
 | 6 | Extensions | Unpacked loading plus the converter and its report, for Chrome and Firefox extensions |
 | 7 | Release | Installer, auto update, GitHub Actions, README, licences (ARM64 later, the user's choice of 2026-12-11) |
 
 ### Milestone 4 status
 
-Done and checked in a running Lull: reader, Ctrl+K, element hiding,
+Done and checked in a running blumi: reader, Ctrl+K, element hiding,
 private tabs (own in-memory store each, nothing written), Spaces (own
 cookies and sign-ins optional, Alt+1–9, icons, colours, gradients and wash
 strength, a downloads folder each, delete erases the space's store at the
@@ -168,25 +168,25 @@ spaces (sideways on the touchpad over the column), Move to Space, pins
 (squares and rows, Ctrl+W lets a pin's page go), pin folders and live
 (feed) folders, glances at pins (a picture of the page on hover) and peeks
 into folded folders and groups, tab groups, Split View up to four pages,
-floating video in Lull's own window, send links to a space, and profiles
-(changed in M4: they swap in Lull's one window, Search's "profiles in one
+floating video in blumi's own window, send links to a space, and profiles
+(changed in M4: they swap in blumi's one window, Search's "profiles in one
 window", rather than a window each). Spaces, pins, folders, groups,
 splits and profiles use Search's files and formats.
 
 Differences from Search, for Windows: only links pages open in new tabs
-are sent to a space (Lull is not yet the system's browser, so there are
+are sent to a space (blumi is not yet the system's browser, so there are
 no links from other apps); a glance's picture is taken while the page is
 on screen, as WebView2 does not draw hidden pages.
 
 ### Milestone 5 status
 
-Done and checked in a running Lull: bookmarks in Search's bookmarks.json
+Done and checked in a running blumi: bookmarks in Search's bookmarks.json
 (per profile), Ctrl+Shift+B keeps the page with a card to name and file it,
 Ctrl+Shift+O opens the bookmarks list (folders, search, drag to move, open
 all), and bookmarks lead the address field's suggestions. Import from
 Chrome, Edge, Brave, Opera, Vivaldi, Arc and Firefox (bookmarks, history,
 passwords) read from copies of their files, and from a bookmarks .html or a
-passwords .csv. Passwords: Lull's own vault in Windows Credential Manager,
+passwords .csv. Passwords: blumi's own vault in Windows Credential Manager,
 an offer to save one sent from a page (Save, Not now, Never here), a card
 to fill one in, and Settings › Passwords, where one is shown or copied only
 after Windows Hello. Sync through a folder in Search's format (settings,
@@ -194,13 +194,13 @@ spaces, pins, pin folders, bookmarks), checked against a Search-format file.
 
 Differences from Search, for Windows: Chrome and Edge lock saved passwords
 to themselves since 2024 ("app-bound"), so theirs come in through a .csv
-exported from that browser; Lull says so after an import. Windows Hello
+exported from that browser; blumi says so after an import. Windows Hello
 stands in for Touch ID. The sign-in watcher reads only a page's top
 document, not sign-ins inside frames.
 
 ### Milestone 6 status
 
-Done and checked in a running Lull: extensions on WebView2's extension
+Done and checked in a running blumi: extensions on WebView2's extension
 support, loaded into each store as its first page opens (with Settings ›
 Extensions in every space, on by default, also into spaces with their own
 sign-ins and other profiles; never private tabs). Add from a Chrome Web
@@ -216,36 +216,36 @@ Firefox .xpi); the store downloads were not run in testing.
 
 ### Milestone 7 status
 
-Done: an original crescent-moon icon (assets/lull.ico) built into lull.exe
+Done: an original crescent-moon icon (assets/blumi.ico) built into blumi.exe
 with its version (build.rs, the Windows SDK's rc.exe). A per-user Inno
-Setup installer (installer/lull.iss, publisher "Lull", no admin) that
-registers Lull with Windows as a browser it can offer as the default;
-Settings › About Lull opens Windows' Default apps page, since Windows
-leaves the choice to the person. Links from other apps go to the Lull
+Setup installer (installer/blumi.iss, publisher "blumi", no admin) that
+registers blumi with Windows as a browser it can offer as the default;
+Settings › About blumi opens Windows' Default apps page, since Windows
+leaves the choice to the person. Links from other apps go to the blumi
 already open. Quiet updates (src/updater.rs): the newest GitHub Release is
 looked for a minute after start and then hourly, its zip is checked
 against an ECDSA P-256 signature before it is opened, and the new exe is
-swapped in to start the next time Lull opens. GitHub Actions build and test every push, and a v* tag
+swapped in to start the next time blumi opens. GitHub Actions build and test every push, and a v* tag
 makes the installer, signs the update zip and publishes the release.
 README, MIT LICENSE and THIRD-PARTY.md added.
 
 The update signing key (made 2026-12-12): its public half is in
 assets/update-key.pub; the private key is the LULL_UPDATE_KEY Actions secret,
-with a DPAPI-sealed copy in %USERPROFILE%\.lull-signing on the user's PC.
+with a DPAPI-sealed copy in %USERPROFILE%\.blumi-signing on the user's PC.
 Not tested yet: a real update from a
 release, and the installer on this PC.
 
 ### After Milestone 7 (2026-12-12)
 
-- Find Extensions (lull://extensions, Settings › Extensions, the puzzle
+- Find Extensions (blumi://extensions, Settings › Extensions, the puzzle
   menu): one search for Firefox Add-ons (its public API) and the Chrome Web
   Store. Google forbids framing its store, so Chrome results open the store
   in the tab. Store pages (Chrome Web Store, Edge Add-ons, Firefox Add-ons)
-  get an Add to Lull button. Checked live: uBlock Origin from Firefox
+  get an Add to blumi button. Checked live: uBlock Origin from Firefox
   Add-ons (converted) and Dark Reader from the Chrome Web Store both loaded
   and ran.
 - Shield: EasyList and EasyPrivacy on by default (the user's choice; the
-  short list alone let w3schools' ads through). Costs about 9 MB in Lull's
+  short list alone let w3schools' ads through). Costs about 9 MB in blumi's
   own process; w3schools showed no ads after.
 - Windows Hello: its answer was posted to the Settings window, which
   ignores it; now it goes to the main window.

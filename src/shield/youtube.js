@@ -1,5 +1,5 @@
 // YouTube's ads, from Search's YouTubeAds.swift (MIT, see LICENSE-Search).
-// Lull fills in __HOSTS__ (YouTube's hosts), __TESTED__ (the requests the
+// blumi fills in __HOSTS__ (YouTube's hosts), __TESTED__ (the requests the
 // page answers itself) and __ASK__ (the player params asked with, or null).
 // Search runs the second part in its own world; WebView2 has only the
 // page's, so here it runs there too.

@@ -43,7 +43,7 @@ use windows::{
 pub type ViewId = u64;
 
 /// Pages the UI and settings views may show. Anything else is refused.
-pub const UI_ORIGIN: &str = "https://lull.example/";
+pub const UI_ORIGIN: &str = "https://blumi.example/";
 
 /// A key press seen while a view had focus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,14 +70,14 @@ pub enum ViewEvent {
     /// A JSON message posted by the page (a web page's only from its top
     /// document, and only read for the blocker's hide rules).
     Message(String),
-    /// A message from Lull's own Settings page open in a tab: its top
-    /// document is lull://settings, as WebView2 itself reports it.
+    /// A message from blumi's own Settings page open in a tab: its top
+    /// document is blumi://settings, as WebView2 itself reports it.
     SettingsMessage(String),
     /// A new document started in the view's top frame.
     DocStart,
     /// The page's renderer went away (crash, killed).
     Crashed,
-    /// A lull:// address: answer it with [`Engine::answer`].
+    /// A blumi:// address: answer it with [`Engine::answer`].
     Internal(InternalRequest),
     /// The page called window.close().
     CloseRequested,
@@ -110,7 +110,7 @@ pub struct Profile {
 pub enum ViewKind {
     /// A web page tab.
     Page,
-    /// Lull's own pages (UI, settings): get web messages, stay on UI_ORIGIN,
+    /// blumi's own pages (UI, settings): get web messages, stay on UI_ORIGIN,
     /// no context menu or zoom.
     Ui,
 }
@@ -159,14 +159,14 @@ pub struct View {
     script: Rc<std::cell::RefCell<(Option<String>, u32)>>,
 }
 
-/// A request for a lull:// page, held open until Lull answers it.
+/// A request for a blumi:// page, held open until blumi answers it.
 pub struct InternalRequest {
     pub uri: String,
     args: ICoreWebView2WebResourceRequestedEventArgs,
     deferral: ICoreWebView2Deferral,
 }
 
-/// One WebView2 process, for lull://memory.
+/// One WebView2 process, for blumi://memory.
 pub struct ProcessReport {
     pub pid: u32,
     pub kind: &'static str,
@@ -235,10 +235,10 @@ fn win_err(e: webview2_com::Error) -> Error {
     }
 }
 
-/// Lull's Settings page in a tab: lull://settings, nothing else.
+/// blumi's Settings page in a tab: blumi://settings, nothing else.
 pub fn is_settings_page(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
-    let rest = lower.strip_prefix("lull://settings").unwrap_or("x");
+    let rest = lower.strip_prefix("blumi://settings").unwrap_or("x");
     rest.is_empty() || rest.starts_with(['/', '?', '#'])
 }
 
@@ -289,7 +289,7 @@ fn read_stream(s: &IStream) -> Vec<u8> {
 
 /// Keeps note of the fields typed in on a page, so a tab holding something
 /// typed and not sent isn't put to sleep (after Search's PageDrafts, see
-/// LICENSE-Search). `__lullDrafts()` says whether any still holds text.
+/// LICENSE-Search). `__blumiDrafts()` says whether any still holds text.
 /// The adblock request type for a WebView2 resource context.
 fn request_kind(c: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> &'static str {
     match c {
@@ -307,7 +307,7 @@ fn request_kind(c: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> &'static str {
 }
 
 pub const DRAFTS_SCRIPT: &str = r#"(() => {
-  if (globalThis.__lullDrafts) return;
+  if (globalThis.__blumiDrafts) return;
   const fields = new Set();
   const eligible = el => el instanceof HTMLTextAreaElement || el.isContentEditable ||
     (el instanceof HTMLInputElement && ['text','email','url','tel','number','search'].includes(el.type));
@@ -317,7 +317,7 @@ pub const DRAFTS_SCRIPT: &str = r#"(() => {
     for (const old of fields) if (!old.isConnected) fields.delete(old);
     fields.add(el);
   }, true);
-  Object.defineProperty(globalThis, '__lullDrafts', { value: () => {
+  Object.defineProperty(globalThis, '__blumiDrafts', { value: () => {
     for (const el of fields) {
       if (!el.isConnected || !eligible(el)) continue;
       if (el.isContentEditable ? el.textContent.trim() : el.value.trim() && el.value !== el.defaultValue) return true;
@@ -327,11 +327,11 @@ pub const DRAFTS_SCRIPT: &str = r#"(() => {
   } });
 })();"#;
 
-/// Passed to every browser process Lull starts.
+/// Passed to every browser process blumi starts.
 pub const BROWSER_ARGS: &str = "--process-per-site --enable-low-end-device-mode";
 
 impl Engine {
-    /// Answer a lull:// request: `build` gets every WebView2 process and
+    /// Answer a blumi:// request: `build` gets every WebView2 process and
     /// returns the page's HTML.
     pub fn answer(&self, req: InternalRequest, build: impl FnOnce(Vec<ProcessReport>) -> String + 'static) {
         let env = self.env.clone();
@@ -380,13 +380,13 @@ impl Engine {
                 // tab, and Chromium's low-memory mode.
                 let options = webview2_com::CoreWebView2EnvironmentOptions::default();
                 options.set_additional_browser_arguments(BROWSER_ARGS.to_string());
-                // Extensions (Milestone 6): loaded per profile by Lull.
+                // Extensions (Milestone 6): loaded per profile by blumi.
                 options.set_are_browser_extensions_enabled(true);
-                // lull:// pages (lull://memory) are answered by Lull itself.
-                let lull = webview2_com::CoreWebView2CustomSchemeRegistration::new("lull".into());
-                lull.set_treat_as_secure(true);
-                lull.set_has_authority_component(true);
-                options.set_scheme_registrations(vec![Some(lull.into())]);
+                // blumi:// pages (blumi://memory) are answered by blumi itself.
+                let blumi = webview2_com::CoreWebView2CustomSchemeRegistration::new("blumi".into());
+                blumi.set_treat_as_secure(true);
+                blumi.set_has_authority_component(true);
+                options.set_scheme_registrations(vec![Some(blumi.into())]);
                 let options: ICoreWebView2EnvironmentOptions = options.into();
                 CreateCoreWebView2EnvironmentWithOptions(None, &data_dir, &options, &handler)
                     .map_err(webview2_com::Error::WindowsError)
@@ -529,7 +529,7 @@ impl View {
                     &mut token,
                 )?;
 
-                // Its renderer gone, a page of Lull's own comes straight back:
+                // Its renderer gone, a page of blumi's own comes straight back:
                 // the window is unusable without its tabs and address.
                 webview.add_ProcessFailed(
                     &ProcessFailedEventHandler::create(Box::new(|wv, args| {
@@ -547,7 +547,7 @@ impl View {
                     &mut token,
                 )?;
 
-                // Lull's own pages never leave their origin.
+                // blumi's own pages never leave their origin.
                 webview.add_NavigationStarting(
                     &NavigationStartingEventHandler::create(Box::new(|_, args| {
                         if let Some(args) = args {
@@ -615,8 +615,8 @@ impl View {
         let s = sink.clone();
         let mut token = 0i64;
         unsafe {
-            // Every request, from every frame and worker: lull:// pages are
-            // answered by Lull, and the blocker is asked about the rest.
+            // Every request, from every frame and worker: blumi:// pages are
+            // answered by blumi, and the blocker is asked about the rest.
             let all = HSTRING::from("*");
             match webview.cast::<ICoreWebView2_22>() {
                 Ok(wv22) => wv22.AddWebResourceRequestedFilterWithRequestSourceKinds(
@@ -644,7 +644,7 @@ impl View {
                     let Some(args) = args else { return Ok(()) };
                     let request = args.Request()?;
                     let uri = take_string(|p| request.Uri(p));
-                    if uri.starts_with("lull://") {
+                    if uri.starts_with("blumi://") {
                         let deferral = args.GetDeferral()?;
                         s.event(id, ViewEvent::Internal(InternalRequest { uri, args, deferral }));
                         return Ok(());

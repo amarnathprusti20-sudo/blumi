@@ -3,8 +3,8 @@
 //! Search's Extensions.swift and Crx.swift (MIT, see LICENSE-Search): the
 //! More menu with a list, pins beside the address, a popup when one is pressed.
 //!
-//! Installed ones live in %LOCALAPPDATA%\Lull\Extensions\<key>\, listed in
-//! extensions.json. WebView2 keeps extensions per profile (store), so Lull
+//! Installed ones live in %LOCALAPPDATA%\blumi\Extensions\<key>\, listed in
+//! extensions.json. WebView2 keeps extensions per profile (store), so blumi
 //! loads the list into each store as its first page opens.
 
 use std::io::Read;
@@ -142,7 +142,7 @@ pub fn zip_of(bytes: &[u8]) -> Option<&[u8]> {
 pub fn unpack(zip: &[u8], into: &Path) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(into);
     std::fs::create_dir_all(into).map_err(|e| e.to_string())?;
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip)).map_err(|e| format!("not a package Lull can open ({e})"))?;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip)).map_err(|e| format!("not a package blumi can open ({e})"))?;
     let mut total = 0u64;
     for i in 0..archive.len() {
         let mut f = archive.by_index(i).map_err(|e| e.to_string())?;
@@ -212,14 +212,14 @@ pub fn localized(folder: &Path, m: &Value, text: &str) -> String {
 /// The shim put first in a converted add-on's scripts: Firefox's promise
 /// based `browser.*` on Chrome's `chrome.*` (which returns promises too
 /// in Manifest V3 and in recent Chromium for most calls).
-pub const BROWSER_SHIM: &str = "// Added by Lull: Firefox's browser.* on Chrome's chrome.*\nif (typeof globalThis.browser === 'undefined' && typeof globalThis.chrome !== 'undefined') { globalThis.browser = globalThis.chrome; }\n";
+pub const BROWSER_SHIM: &str = "// Added by blumi: Firefox's browser.* on Chrome's chrome.*\nif (typeof globalThis.browser === 'undefined' && typeof globalThis.chrome !== 'undefined') { globalThis.browser = globalThis.chrome; }\n";
 
 /// Rewrites a Firefox manifest into Chrome's form, in `folder`. Returns
 /// what was changed, for the report.
 pub fn firefox_to_chrome(folder: &Path) -> Result<Vec<String>, String> {
     let mut m = read_manifest(folder).ok_or("its manifest.json doesn't read")?;
     let mut notes = Vec::new();
-    std::fs::write(folder.join("lull-browser-shim.js"), BROWSER_SHIM).map_err(|e| e.to_string())?;
+    std::fs::write(folder.join("blumi-browser-shim.js"), BROWSER_SHIM).map_err(|e| e.to_string())?;
     if let Some(o) = m.as_object_mut() {
         for k in ["browser_specific_settings", "applications", "developer", "theme_experiment", "user_scripts"] {
             if o.remove(k).is_some() {
@@ -227,7 +227,7 @@ pub fn firefox_to_chrome(folder: &Path) -> Result<Vec<String>, String> {
             }
         }
         if o.remove("sidebar_action").is_some() {
-            notes.push("Its sidebar won't show: Lull has no extension sidebar".into());
+            notes.push("Its sidebar won't show: blumi has no extension sidebar".into());
         }
     }
     let mv = m["manifest_version"].as_i64().unwrap_or(2);
@@ -236,12 +236,12 @@ pub fn firefox_to_chrome(folder: &Path) -> Result<Vec<String>, String> {
     if let Some(scripts) = m["background"]["scripts"].as_array().cloned() {
         let names: Vec<String> = scripts.iter().filter_map(|s| s.as_str().map(str::to_string)).collect();
         if mv >= 3 {
-            let body = std::iter::once("lull-browser-shim.js".to_string()).chain(names.iter().cloned()).map(|n| format!("importScripts({});", json!(n))).collect::<Vec<_>>().join("\n");
-            std::fs::write(folder.join("lull-background.js"), body + "\n").map_err(|e| e.to_string())?;
-            m["background"] = json!({"service_worker": "lull-background.js"});
+            let body = std::iter::once("blumi-browser-shim.js".to_string()).chain(names.iter().cloned()).map(|n| format!("importScripts({});", json!(n))).collect::<Vec<_>>().join("\n");
+            std::fs::write(folder.join("blumi-background.js"), body + "\n").map_err(|e| e.to_string())?;
+            m["background"] = json!({"service_worker": "blumi-background.js"});
             notes.push("Its background scripts run in a service worker".into());
         } else {
-            let mut all = vec![json!("lull-browser-shim.js")];
+            let mut all = vec![json!("blumi-browser-shim.js")];
             all.extend(names.into_iter().map(Value::String));
             m["background"]["scripts"] = Value::Array(all);
         }
@@ -249,7 +249,7 @@ pub fn firefox_to_chrome(folder: &Path) -> Result<Vec<String>, String> {
     if let Some(cs) = m["content_scripts"].as_array_mut() {
         for c in cs.iter_mut() {
             if let Some(js) = c["js"].as_array_mut() {
-                js.insert(0, json!("lull-browser-shim.js"));
+                js.insert(0, json!("blumi-browser-shim.js"));
             }
         }
     }
@@ -297,7 +297,7 @@ pub fn check(folder: &Path, firefox: bool) -> Report {
         r.works.push("Its background work".into());
     }
     if m.get("action").or(m.get("browser_action")).or(m.get("page_action")).is_some() {
-        r.limited.push("Its button: in Lull's More menu (pin it to keep it beside the address), its popup opens in a small window".into());
+        r.limited.push("Its button: in blumi's More menu (pin it to keep it beside the address), its popup opens in a small window".into());
     }
     if m.get("options_page").or(m.get("options_ui")).is_some() {
         r.works.push("Its options page, from Settings › Extensions".into());
@@ -310,11 +310,11 @@ pub fn check(folder: &Path, firefox: bool) -> Report {
     for (p, why) in [
         ("contextMenus", "Its right-click menu items may not show"),
         ("notifications", "Its notifications may not show"),
-        ("tabs", "It sees Lull's pages, with limits on moving tabs and windows"),
+        ("tabs", "It sees blumi's pages, with limits on moving tabs and windows"),
         ("windows", "Window handling is limited"),
         ("downloads", "Downloads it starts may not be reported back to it"),
         ("identity", "Signing in through the browser account may not work"),
-        ("commands", "Its keyboard shortcuts aren't set up in Lull"),
+        ("commands", "Its keyboard shortcuts aren't set up in blumi"),
         ("webRequestBlocking", "Blocking requests needs Manifest V2's webRequest, which may stop working"),
         ("clipboardRead", "Reading the clipboard may be refused"),
     ] {
@@ -324,10 +324,10 @@ pub fn check(folder: &Path, firefox: bool) -> Report {
     }
     for (p, why) in [
         ("nativeMessaging", "Talking to an app on the PC (native messaging) won't work"),
-        ("sidePanel", "Its side panel won't show: Lull has no extension side panel"),
-        ("tabGroups", "Tab groups belong to Lull and can't be reached"),
-        ("history", "Browser history belongs to Lull and can't be reached"),
-        ("bookmarks", "Bookmarks belong to Lull and can't be reached"),
+        ("sidePanel", "Its side panel won't show: blumi has no extension side panel"),
+        ("tabGroups", "Tab groups belong to blumi and can't be reached"),
+        ("history", "Browser history belongs to blumi and can't be reached"),
+        ("bookmarks", "Bookmarks belong to blumi and can't be reached"),
         ("topSites", "Top sites won't work"),
         ("sessions", "Recently closed tabs won't work"),
         ("proxy", "Proxy settings won't work"),
@@ -360,7 +360,7 @@ pub fn check(folder: &Path, firefox: bool) -> Report {
         }
     }
     // What can be patched: keys only other browsers read, and the update
-    // address (Lull checks for updates itself).
+    // address (blumi checks for updates itself).
     let mut patched = false;
     if let Some(o) = m.as_object_mut() {
         for k in ["update_url", "key_note", "minimum_edge_version", "browser_specific_settings", "chrome_settings_overrides", "file_browser_handlers", "input_components", "side_panel"] {
@@ -370,7 +370,7 @@ pub fn check(folder: &Path, firefox: bool) -> Report {
                     r.wont.push("Changing the home page or search engine won't work".into());
                 }
                 if k == "side_panel" && !r.wont.iter().any(|w| w.contains("side panel")) {
-                    r.wont.push("Its side panel won't show: Lull has no extension side panel".into());
+                    r.wont.push("Its side panel won't show: blumi has no extension side panel".into());
                 }
             }
         }
@@ -416,7 +416,7 @@ pub fn describe(folder: &Path, key: &str, source: &str, from: Option<String>, re
     })
 }
 
-/// An icon as a data: address, for Lull's interface.
+/// An icon as a data: address, for blumi's interface.
 pub fn icon_data(e: &Ext) -> Option<String> {
     let rel = e.icon.as_ref()?;
     let path = e.folder().join(rel);
@@ -494,7 +494,7 @@ mod tests {
 
     #[test]
     fn firefox_rewrite_and_report() {
-        let dir = std::env::temp_dir().join(format!("lull-ext-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("blumi-ext-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
@@ -505,8 +505,8 @@ mod tests {
         let notes = firefox_to_chrome(&dir).unwrap();
         assert!(!notes.is_empty());
         let m = read_manifest(&dir).unwrap();
-        assert_eq!(m["background"]["service_worker"], "lull-background.js");
-        assert_eq!(m["content_scripts"][0]["js"][0], "lull-browser-shim.js");
+        assert_eq!(m["background"]["service_worker"], "blumi-background.js");
+        assert_eq!(m["content_scripts"][0]["js"][0], "blumi-browser-shim.js");
         assert_eq!(m["host_permissions"][0], "<all_urls>");
         assert!(m.get("browser_specific_settings").is_none());
         let r = check(&dir, true);

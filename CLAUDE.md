@@ -1,12 +1,12 @@
-# Lull
+# blumi
 
-Lull is a lightweight Windows browser that ports Office Commun's Search
+blumi is a lightweight Windows browser that ports Office Commun's Search
 (Mac, MIT licensed) and is tuned for low RAM. PLAN.md in this folder is the
 source of truth for stack, features, RAM strategy and milestones. Read it first.
 
 ## Rules
 
-- Rust + webview2-com + windows crate. Crate name `lull-browser`, binary `lull.exe`.
+- Rust + webview2-com + windows crate. Crate name `blumi-browser`, binary `blumi.exe`.
 - Never use the name "Search" or Search's icon in anything user facing. Keep
   Search's MIT notice in `LICENSE-Search` for anything taken from its code.
 - Default search engine is Google, switchable in settings.
@@ -20,5 +20,5 @@ source of truth for stack, features, RAM strategy and milestones. Read it first.
 1. Check the setup from "Setup on the laptop" in PLAN.md (rustup, the
    aarch64-pc-windows-msvc target, MSVC build tools with the Windows SDK,
    WebView2 runtime, git) and tell the user what is missing.
-2. Run `git init` here and help the user push to a new GitHub repo called `lull`.
+2. Run `git init` here and help the user push to a new GitHub repo called `blumi`.
 3. Do Milestone 0: a Rust window that opens one WebView2 tab at google.com.

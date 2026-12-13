@@ -1,6 +1,6 @@
 //! Sync through a folder, after Search's Sync.swift and SyncMerge.swift
 //! (MIT, see LICENSE-Search), in its own format, so a Mac running Search
-//! and a PC running Lull can share one folder.
+//! and a PC running blumi can share one folder.
 //!
 //! In the folder, "Search Sync/<scope>/<device>.json": one file per device
 //! per scope, written only by that device. Scopes: "app" for the settings,
@@ -251,7 +251,7 @@ pub fn understood(key: &str, t: &str) -> bool {
     false
 }
 
-/// The settings that follow you, by Search's keys, as far as Lull has them.
+/// The settings that follow you, by Search's keys, as far as blumi has them.
 /// The others Search sends are carried along untouched.
 pub const SETTINGS: &[&str] = &["look", "glyph", "search.engine", "search.custom", "tabs.newPlace", "shield"];
 

@@ -1,0 +1,29 @@
+// blumi's icon and version, built into blumi.exe by build.rs.
+#include "blumi-version.h"
+1 ICON "blumi.ico"
+
+1 VERSIONINFO
+FILEVERSION BLUMI_V1,BLUMI_V2,BLUMI_V3,0
+PRODUCTVERSION BLUMI_V1,BLUMI_V2,BLUMI_V3,0
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "blumi"
+      VALUE "FileDescription", "blumi"
+      VALUE "FileVersion", BLUMI_VS
+      VALUE "InternalName", "blumi"
+      VALUE "LegalCopyright", "MIT License"
+      VALUE "OriginalFilename", "blumi.exe"
+      VALUE "ProductName", "blumi"
+      VALUE "ProductVersion", BLUMI_VS
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

@@ -1,4 +1,4 @@
-//! The Settings window: a small separate window (like Search's) with Lull's
+//! The Settings window: a small separate window (like Search's) with blumi's
 //! settings page in a windowed web view from the same environment.
 
 use windows::{
@@ -27,7 +27,7 @@ impl SettingsWindow {
             let class = WNDCLASSW {
                 lpfnWndProc: Some(crate::window::settings_proc),
                 hInstance: instance.into(),
-                lpszClassName: w!("LullSettings"),
+                lpszClassName: w!("blumiSettings"),
             hIcon: crate::window::app_icon(),
                 hCursor: LoadCursorW(None, IDC_ARROW)?,
                 ..Default::default()
@@ -41,8 +41,8 @@ impl SettingsWindow {
             let y = r.top + ((r.bottom - r.top) - ch) / 2;
             let hwnd = CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
-                w!("LullSettings"),
-                w!("Lull Settings"),
+                w!("blumiSettings"),
+                w!("blumi Settings"),
                 WS_OVERLAPPEDWINDOW,
                 x.max(0),
                 y.max(0),
@@ -129,7 +129,7 @@ impl SettingsWindow {
 
     pub fn close(mut self) {
         unsafe {
-            // Lull's window comes forward first: left to Windows, the window
+            // blumi's window comes forward first: left to Windows, the window
             // after Settings in the stack (often another app's) could.
             if GetForegroundWindow() == self.hwnd {
                 if let Ok(owner) = GetWindow(self.hwnd, GW_OWNER) {

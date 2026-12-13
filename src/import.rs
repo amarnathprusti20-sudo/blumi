@@ -140,7 +140,7 @@ fn chromium_source(name: &str, root: PathBuf, single: bool) -> Option<Source> {
     (!profiles.is_empty()).then(|| Source { name: name.into(), profiles, kind: Kind::Chromium { root } })
 }
 
-/// A copy of a browser's file (and its journal) to read: in Lull's own
+/// A copy of a browser's file (and its journal) to read: in blumi's own
 /// scratch folder, removed when dropped.
 struct Copy {
     dir: PathBuf,
@@ -152,7 +152,7 @@ impl Copy {
         if !path.exists() {
             return None;
         }
-        let dir = std::env::temp_dir().join(format!("lull-import-{}-{}", std::process::id(), crate::spaces::new_id()));
+        let dir = std::env::temp_dir().join(format!("blumi-import-{}-{}", std::process::id(), crate::spaces::new_id()));
         std::fs::create_dir_all(&dir).ok()?;
         let name = path.file_name()?;
         let file = dir.join(name);

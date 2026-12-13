@@ -1,5 +1,5 @@
 // Reading mode, from Search for Mac's Reader.swift (MIT, see LICENSE-Search).
-// Lull runs it as (function (sheet, readerLook) { ... })(sheet, look);
+// blumi runs it as (function (sheet, readerLook) { ... })(sheet, look);
 // it answers 'read' or 'none'.
 function present(wrap, title, from, sheet) {
   // Light unless reading mode follows the window (`readerLook`, when given).

@@ -1,4 +1,4 @@
-// Lull Settings. Wording follows Search for Mac's own settings (MIT, see
+// blumi Settings. Wording follows Search for Mac's own settings (MIT, see
 // LICENSE-Search), with Ctrl for Cmd. Every change is sent to Rust, which
 // saves settings.json and answers with the new values.
 'use strict';
@@ -6,7 +6,7 @@
 const wv = window.chrome && window.chrome.webview;
 const post = m => wv && wv.postMessage(m);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-let P = null, ENGINES = [], FILTERS = null, SPACES = [], PROFILES = [];
+let P = null, FONTS = [], ENGINES = [], FILTERS = null, SPACES = [], PROFILES = [];
 // What is being typed, kept across redraws.
 const typing = { site: '', list: '', mine: null, route: '', profile: '' };
 
@@ -66,6 +66,28 @@ function numberSelect(key, choices) {
   }
   s.onchange = () => set(key, Number(s.value));
   return s;
+}
+
+/// Every font on this PC, with Windows' own first; each shown in itself.
+function fontSelect() {
+  const s = el('select');
+  const opts = [['', 'Windows default'], ...FONTS.map(f => [f, f])];
+  if (P.font && !FONTS.includes(P.font)) opts.push([P.font, P.font + ' (not installed)']);
+  for (const [v, label] of opts) {
+    const o = el('option', null, label); o.value = v; if ((P.font || '') === v) o.selected = true;
+    if (v) o.style.fontFamily = `"${v}"`;
+    s.append(o);
+  }
+  s.onchange = () => set('font', s.value);
+  return s;
+}
+
+/// The font chosen, on this page too.
+function useFont(name) {
+  const ok = typeof name === 'string' && /^[\p{L}\p{N} ._&+()-]{1,64}$/u.test(name);
+  const root = document.documentElement.style;
+  if (ok) root.setProperty('--font', `"${name}", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif`);
+  else root.removeProperty('--font');
 }
 
 /// A small button, as Search's pills.
@@ -169,7 +191,7 @@ function group(title, items) {
   return frag;
 }
 
-/// Profiles: separate browsers in one Lull, each with its own spaces,
+/// Profiles: separate browsers in one blumi, each with its own spaces,
 /// sign-ins and history. Switched from the badge in the column once there
 /// are two.
 function profiles() {
@@ -199,7 +221,7 @@ function profiles() {
   go.onclick = () => { const v = name.value.trim(); if (!v) return; typing.profile = ''; post({ t: 'profileNew', name: v }); };
   name.onkeydown = e => { if (e.key === 'Enter') go.onclick(); };
   add.append(name, go);
-  rows.unshift(item('New profile', 'A separate set of spaces with its own sign-ins and history. Lull swaps between profiles in its one window', add));
+  rows.unshift(item('New profile', 'A separate set of spaces with its own sign-ins and history. blumi swaps between profiles in its one window', add));
   return rows;
 }
 
@@ -239,20 +261,20 @@ const PW = { list: [], never: [], shown: {}, timers: {}, filter: '', adding: nul
 let SYNC = {};
 let UPD = {};
 
-/// Settings › About Lull: the version, updates, and the default browser.
+/// Settings › About blumi: the version, updates, and the default browser.
 function aboutGroup() {
   const st = UPD.status || {};
   const line = { checking: 'Looking for an update…', current: st.detail, ready: st.detail, failed: st.detail, off: st.detail }[st.state] || '';
   return [
-    item(`Lull ${UPD.version || ''}`, line || 'Updates download quietly and start the next time Lull opens', pill(st.state === 'checking' ? 'Checking…' : 'Check for Update', () => post({ t: 'updateCheck' }), st.state === 'checking' || st.state === 'off')),
+    item(`blumi ${UPD.version || ''}`, line || 'Updates download quietly and start the next time blumi opens', pill(st.state === 'checking' ? 'Checking…' : 'Check for Update', () => post({ t: 'updateCheck' }), st.state === 'checking' || st.state === 'off')),
     item('Update automatically', 'Looks once an hour; nothing restarts by itself', toggle('updates.auto')),
-    item('Default browser', 'Windows asks you to choose it yourself: this opens its Default apps page on Lull', pill('Make Lull the Default…', () => post({ t: 'defaultBrowser' }))),
+    item('Default browser', 'Windows asks you to choose it yourself: this opens its Default apps page on blumi', pill('Make blumi the Default…', () => post({ t: 'defaultBrowser' }))),
   ];
 }
 const EX = { list: [], busy: false, note: '', link: '', open: null };
 
 /// Settings › Extensions: add from a store link, a package or a folder,
-/// each with its report of what works in Lull.
+/// each with its report of what works in blumi.
 function extensionsGroup() {
   const rows = [];
   const add = el('div'); add.style.display = 'flex'; add.style.gap = '8px'; add.style.alignItems = 'center';
@@ -309,7 +331,7 @@ function syncing() {
     box.append(pill('Sync Now', () => post({ t: 'syncNow' })), pill('Another Folder…', () => post({ t: 'syncOn' })));
     let detail = SYNC.problem || (SYNC.last ? `Last synced ${new Date(SYNC.last * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : 'Not synced yet');
     if (!SYNC.problem && SYNC.others && SYNC.others.length) detail += ` · with ${SYNC.others.join(', ')}`;
-    rows.push(item(detail, 'Turn it on with the same folder in Lull on each computer', box, { sub: true }));
+    rows.push(item(detail, 'Turn it on with the same folder in blumi on each computer', box, { sub: true }));
   }
   return rows;
 }
@@ -360,7 +382,7 @@ function importing() {
 /// Settings › Passwords: every site and account kept, a password shown
 /// or copied only after Windows Hello.
 function passwords() {
-  const rows = [item('Offer to save passwords', 'When you sign in, Lull offers to keep the password, and fills it in next time. They are kept in Windows Credential Manager, under your Windows account', toggle('passwords.offer'))];
+  const rows = [item('Offer to save passwords', 'When you sign in, blumi offers to keep the password, and fills it in next time. They are kept in Windows Credential Manager, under your Windows account', toggle('passwords.offer'))];
   const search = el('input'); search.type = 'text'; search.id = 'pw-filter'; search.placeholder = 'Search passwords'; search.value = PW.filter;
   search.oninput = () => { PW.filter = search.value; render(); };
   const add = pill('Add…', () => { PW.adding = PW.adding ? null : { site: '', account: '', password: '' }; render(); });
@@ -404,6 +426,7 @@ function passwords() {
 }
 
 function render() {
+  useFont(P.font);
   const page = document.getElementById('page');
   const focused = document.activeElement && document.activeElement.id;
   const layout = P.sidebar ? P['sidebar.position'] : 'top';
@@ -446,6 +469,8 @@ function render() {
       item('Tabs show', 'A letter or the site’s icon', choose('glyph', [['icons', 'Icons'], ['letters', 'Letters']])),
       item('Show the address on the tab you’re on', 'Its site in place of its title; the title comes back under the pointer', toggle('tabs.address')),
       item('High contrast text', 'Tab titles in black or white, instead of soft grey', toggle('tabs.highContrast')),
+      item('Font', 'For the tabs, menus and Settings. Any font on this PC', fontSelect()),
+      P.font && item('Use it on websites too', 'Over each site’s own font. Icons and code keep theirs', toggle('font.pages'), { sub: true }),
       item('Dim sleeping tabs', 'A resting tab’s title and icon fade until you go to it', toggle('tabs.sleep.dim')),
     ]),
     group('Buttons', [
@@ -492,11 +517,11 @@ function render() {
     group('Import', importing()),
     group('Sync', syncing()),
     group('Extensions', extensionsGroup()),
-    group('About Lull', aboutGroup()),
+    group('About blumi', aboutGroup()),
     group('Profiles', profiles()),
     group('Send Links to a Space', routes()),
     group('Opening', [
-      item('When Lull opens', 'Your last tabs come back as they were, or a new tab on its own',
+      item('When blumi opens', 'Your last tabs come back as they were, or a new tab on its own',
         seg([[false, 'Last session'], [true, 'New tab']], !!P['start.fresh'], v => set('start.fresh', v))),
       item('Settings opens', 'In a tab like any page, or in its own small window',
         seg([[false, 'In a tab'], [true, 'In a window']], !!P['settings.window'], v => set('settings.window', v))),
@@ -519,7 +544,7 @@ wv && wv.addEventListener('message', e => {
   const m = e.data;
   if (m.t === 'prefs') {
     if (P && P['shield.myFilters'] !== m.prefs['shield.myFilters']) typing.mine = null;
-    UPD = m.update || {}; SYNC = m.sync || {}; P = m.prefs; ENGINES = m.engines; FILTERS = m.filters; SPACES = m.spaces || []; PROFILES = m.profiles || []; render();
+    UPD = m.update || {}; SYNC = m.sync || {}; P = m.prefs; FONTS = m.fonts || []; ENGINES = m.engines; FILTERS = m.filters; SPACES = m.spaces || []; PROFILES = m.profiles || []; render();
   }
   else if (m.t === 'passwords') { PW.list = m.list || []; PW.never = m.never || []; render(); }
   else if (m.t === 'passwordShown') {

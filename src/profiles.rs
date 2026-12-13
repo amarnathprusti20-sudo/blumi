@@ -1,7 +1,7 @@
-//! Profiles: separate browsers in one Lull, after Search's Profiles.swift
+//! Profiles: separate browsers in one blumi, after Search's Profiles.swift
 //! (MIT, see LICENSE-Search). A profile holds its own spaces (and so their
 //! tabs, pins and groups), its own cookies and sign-ins, and its own
-//! history. Lull shows one at a time in its one window, as Search does with
+//! history. blumi shows one at a time in its one window, as Search does with
 //! "profiles in one window": switching swaps them in place. There is always
 //! one, Personal: everything from before profiles, left where it was. Until
 //! a second is made, nothing about profiles shows. profiles.json is

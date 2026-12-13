@@ -1,4 +1,4 @@
-# Builds and tests Lull on every push. A tag like v0.2.0 also makes the
+# Builds and tests blumi on every push. A tag like v0.2.0 also makes the
 # installer, signs the update zip, and publishes a GitHub Release.
 name: build
 
@@ -35,21 +35,21 @@ jobs:
         shell: pwsh
         run: |
           choco install innosetup --no-progress -y
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$env:VERSION" installer\lull.iss
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$env:VERSION" installer\blumi.iss
       - name: Update zip and its signature
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
           LULL_UPDATE_KEY: ${{ secrets.LULL_UPDATE_KEY }}
         run: |
-          Compress-Archive -Path target\release\lull.exe -DestinationPath dist\lull-x64.zip
-          if ($env:LULL_UPDATE_KEY) { pip install --quiet cryptography; python tools/sign.py dist\lull-x64.zip } else { Write-Warning "No LULL_UPDATE_KEY: the release has no update signature" }
+          Compress-Archive -Path target\release\blumi.exe -DestinationPath dist\blumi-x64.zip
+          if ($env:LULL_UPDATE_KEY) { pip install --quiet cryptography; python tools/sign.py dist\blumi-x64.zip } else { Write-Warning "No LULL_UPDATE_KEY: the release has no update signature" }
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $files = @('dist\lull-setup-x64.exe', 'dist\lull-x64.zip')
-          if (Test-Path dist\lull-x64.zip.sig) { $files += 'dist\lull-x64.zip.sig' }
-          gh release create $env:GITHUB_REF_NAME @files --title "Lull $env:VERSION" --generate-notes
+          $files = @('dist\blumi-setup-x64.exe', 'dist\blumi-x64.zip')
+          if (Test-Path dist\blumi-x64.zip.sig) { $files += 'dist\blumi-x64.zip.sig' }
+          gh release create $env:GITHUB_REF_NAME @files --title "blumi $env:VERSION" --generate-notes

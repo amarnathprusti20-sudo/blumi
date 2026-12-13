@@ -1,4 +1,4 @@
-//! Where Lull keeps its files (%LOCALAPPDATA%\Lull) and how it writes them:
+//! Where blumi keeps its files (%LOCALAPPDATA%\blumi) and how it writes them:
 //! whole-file writes, atomically, so a crash never leaves half a file.
 
 use std::{
@@ -11,7 +11,41 @@ pub fn root() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("Lull")
+        .join("blumi")
+}
+
+/// The browser was called Lull before: its folder (%LOCALAPPDATA%\\Lull)
+/// becomes this one the first time blumi starts, its lull:// addresses
+/// become blumi:// ones, and its saved passwords move to blumi's name.
+pub fn adopt_old_name() {
+    let new = root();
+    let Some(old) = new.parent().map(|p| p.join("Lull")) else { return };
+    if new.exists() || !old.is_dir() {
+        return;
+    }
+    if fs::rename(&old, &new).is_err() {
+        return;
+    }
+    fn walk(dir: &Path) {
+        let Ok(list) = fs::read_dir(dir) else { return };
+        for e in list.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+            if p.is_dir() {
+                if !matches!(name.as_str(), "webview2" | "filters" | "favicons" | "ui" | "extensions") {
+                    walk(&p);
+                }
+            } else if name.ends_with(".json") || name.ends_with(".bak") {
+                if let Ok(text) = fs::read_to_string(&p) {
+                    if text.contains("lull://") {
+                        let _ = write_atomic(&p, text.replace("lull://", "blumi://").as_bytes());
+                    }
+                }
+            }
+        }
+    }
+    walk(&new);
+    crate::vault::adopt_old_name();
 }
 
 pub fn file(name: &str) -> PathBuf {

@@ -87,7 +87,7 @@ mod tests {
         assert_eq!(site("localhost:8080").as_deref(), Some("localhost"));
         assert_eq!(site("nodot"), None);
         assert_eq!(site(""), None);
-        assert_eq!(site_of("lull://memory"), None);
+        assert_eq!(site_of("blumi://memory"), None);
     }
 
     #[test]

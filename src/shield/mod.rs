@@ -197,7 +197,7 @@ fn covers(site: &str, host: &str) -> bool {
     host == site || (site.contains('.') && host.ends_with(&format!(".{site}")))
 }
 
-/// Set from Lull's preferences.
+/// Set from blumi's preferences.
 pub fn configure(on: bool, paused: &[String]) {
     SHIELD.with(|s| {
         let mut s = s.borrow_mut();
@@ -253,14 +253,14 @@ pub fn custom_cosmetics(page_url: &str) -> Option<String> {
         }
         Some(format!(
             r#"(() => {{ try {{
-  if (window.__lullHide) return;
+  if (window.__blumiHide) return;
   const sheet = new CSSStyleSheet();
   const seen = new Set();
   const hide = list => {{ for (const sel of list) if (!seen.has(sel)) {{
     seen.add(sel);
     try {{ sheet.insertRule(sel + ' {{ display: none !important; }}', sheet.cssRules.length); }} catch (e) {{}}
   }} }};
-  Object.defineProperty(window, '__lullHide', {{ value: hide }});
+  Object.defineProperty(window, '__blumiHide', {{ value: hide }});
   hide({hide});
   const put = () => {{ if (!document.adoptedStyleSheets.includes(sheet)) document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]; }};
   put();
@@ -308,7 +308,7 @@ pub fn custom_class_ids(page_url: &str, classes: &[String], ids: &[String]) -> O
         let c = s.custom.as_ref()?;
         let r = c.url_cosmetic_resources(page_url);
         let sel = c.hidden_class_id_selectors(classes, ids, &r.exceptions);
-        (!sel.is_empty()).then(|| format!("window.__lullHide && window.__lullHide({})", json(&sel)))
+        (!sel.is_empty()).then(|| format!("window.__blumiHide && window.__blumiHide({})", json(&sel)))
     })
 }
 
@@ -459,7 +459,7 @@ mod tests {
         let js = page_script();
         assert!(js.contains("paused.example") && js.contains("adPlacements") && js.contains("youmath.it"));
         assert!(!js.contains("__HOSTS__") && !js.contains("__TESTED__"));
-        std::fs::write(std::env::temp_dir().join("lull-page-script.js"), &js).unwrap();
+        std::fs::write(std::env::temp_dir().join("blumi-page-script.js"), &js).unwrap();
         configure(false, &[]);
         assert!(page_script().is_empty());
         configure(true, &[]);

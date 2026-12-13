@@ -35,8 +35,8 @@ use crate::{
 pub const UI_ID: ViewId = 0;
 pub const SETTINGS_ID: ViewId = 1;
 const FIRST_TAB: ViewId = 100;
-const UI_HOST: &str = "lull.example";
-const ICON_HOST: &str = "lull-icons.example";
+const UI_HOST: &str = "blumi.example";
+const ICON_HOST: &str = "blumi-icons.example";
 const MOST_CLOSED: usize = 25;
 /// Reading mode's extraction script and sheet, from Search (MIT, see
 /// LICENSE-Search).
@@ -46,9 +46,9 @@ const ICON_LINKS_JS: &str = "JSON.stringify([...document.querySelectorAll('link[
 /// Floating video, from Search's Float.swift (see src/page/float).
 const FLOAT_WATCH: &str = include_str!("page/float/float-watch.js");
 const FORMS: &str = include_str!("page/forms.js");
-/// The "Add to Lull" button on extension store pages.
+/// The "Add to blumi" button on extension store pages.
 const STORE: &str = include_str!("page/store.js");
-/// lull://extensions: one search for Firefox Add-ons and the Chrome Web Store.
+/// blumi://extensions: one search for Firefox Add-ons and the Chrome Web Store.
 const ADDONS: &str = include_str!("../ui/addons.html");
 const FLOAT_REAL: &str = include_str!("page/float/float-real.js");
 const FLOAT_ON: &str = include_str!("page/float/float-on.js");
@@ -73,10 +73,10 @@ struct FoldAnim {
 }
 
 /// How long a tab waits out of sight before it sleeps. Debug builds take
-/// LULL_SLEEP_SECS instead, so the rules can be tried without the wait.
+/// BLUMI_SLEEP_SECS instead, so the rules can be tried without the wait.
 fn sleep_wait(minutes: u32) -> std::time::Duration {
     #[cfg(debug_assertions)]
-    if let Some(s) = std::env::var("LULL_SLEEP_SECS").ok().and_then(|v| v.parse().ok()) {
+    if let Some(s) = std::env::var("BLUMI_SLEEP_SECS").ok().and_then(|v| v.parse().ok()) {
         return std::time::Duration::from_secs(s);
     }
     std::time::Duration::from_secs(minutes as u64 * 60)
@@ -191,7 +191,7 @@ struct Tab {
     /// An icon from another site waiting for its page to load, to be
     /// checked against the page's own links then: (address, icon, page).
     icon_check: Option<(String, Vec<u8>, String)>,
-    /// The page has a sign-in Lull has accounts for: their names, for the
+    /// The page has a sign-in blumi has accounts for: their names, for the
     /// sign-in card. Gone with the next document.
     pw_fill: Vec<String>,
     /// The account last filled on this tab and its site: a sign-in in two
@@ -427,7 +427,7 @@ pub struct App {
     session_dirty: bool,
     ui_dirty: bool,
     settings: Option<SettingsWindow>,
-    /// The tab showing lull://settings, once its page has said it's ready.
+    /// The tab showing blumi://settings, once its page has said it's ready.
     settings_tab: Option<ViewId>,
     popups: Vec<Popup>,
     pub last_middle: Option<Instant>,
@@ -490,9 +490,9 @@ pub struct App {
     sync_others: Vec<String>,
     sync_last: f64,
     sync_problem: Option<String>,
-    /// Pages that asked which extensions Lull has: the store pages and lull://extensions.
+    /// Pages that asked which extensions blumi has: the store pages and blumi://extensions.
     ext_watchers: Vec<ViewId>,
-    /// Extensions: Lull's list, the stores loaded this run (and a page view
+    /// Extensions: blumi's list, the stores loaded this run (and a page view
     /// in each), icons as data: addresses, and Settings' line about them.
     extensions: Vec<crate::extensions::Ext>,
     ext_stores: std::collections::HashSet<String>,
@@ -642,10 +642,10 @@ impl App {
         if !app.tab(active).map(|t| t.url.is_empty()).unwrap_or(true) {
             app.ensure_view(active);
         }
-        // Debug builds: LULL_LOAD_ALL loads every restored tab, so sleeping
+        // Debug builds: BLUMI_LOAD_ALL loads every restored tab, so sleeping
         // can be tried without going to each.
         #[cfg(debug_assertions)]
-        if std::env::var_os("LULL_LOAD_ALL").is_some() {
+        if std::env::var_os("BLUMI_LOAD_ALL").is_some() {
             let ids: Vec<ViewId> = app.tabs.iter().filter(|t| !t.url.is_empty()).map(|t| t.id).collect();
             for id in ids {
                 app.ensure_view(id);
@@ -1605,7 +1605,7 @@ impl App {
                     // Filled only into the page the account was offered on:
                     // a page that has just moved elsewhere gets nothing.
                     let js = format!(
-                        "location.origin === {} && window.__lullForms && window.__lullForms.fill({}, {})",
+                        "location.origin === {} && window.__blumiForms && window.__blumiForms.fill({}, {})",
                         serde_json::to_string(&origin_of(&tab.url)).unwrap_or_default(),
                         serde_json::to_string(&account).unwrap_or_default(),
                         serde_json::to_string(&pass).unwrap_or_default()
@@ -1665,7 +1665,7 @@ impl App {
         self.hello_ticket += 1;
         let ticket = self.hello_ticket;
         self.hello_waiting = Some((ticket, site, account, copy));
-        crate::hello::ask(owner, self.hwnd, "Lull wants to show a saved password", ticket);
+        crate::hello::ask(owner, self.hwnd, "blumi wants to show a saved password", ticket);
     }
 
     pub fn hello_done(&mut self) {
@@ -1801,7 +1801,7 @@ impl App {
     }
 
     /// A page view is ready: the first in its store this run makes the
-    /// store's extensions match Lull's list.
+    /// store's extensions match blumi's list.
     fn ext_view_ready(&mut self, id: ViewId) {
         let Some(store) = self.ext_store_of(id) else { return };
         if !self.ext_stores.insert(store.clone()) {
@@ -1814,7 +1814,7 @@ impl App {
         }
     }
 
-    /// What a store has, against what Lull wants: missing ones added, ones
+    /// What a store has, against what blumi wants: missing ones added, ones
     /// no longer wanted removed, each one on or off as it should be.
     pub fn ext_reconcile(&mut self, view: ViewId, store: String, have: Vec<(String, String, bool)>) {
         let Some(v) = self.page_view(view) else {
@@ -1864,9 +1864,9 @@ impl App {
         self.push_extensions();
     }
 
-    /// lull://extensions in a new tab in front.
+    /// blumi://extensions in a new tab in front.
     fn ext_find(&mut self) {
-        let id = self.add_tab("lull://extensions", None, true);
+        let id = self.add_tab("blumi://extensions", None, true);
         self.activate(id);
         self.ui_dirty = true;
     }
@@ -2039,8 +2039,8 @@ impl App {
         self.push_extensions();
     }
 
-    /// "Add to Lull" from lull://extensions or a store page, or a page
-    /// asking which extensions Lull has.
+    /// "Add to blumi" from blumi://extensions or a store page, or a page
+    /// asking which extensions blumi has.
     fn ext_page_message(&mut self, view: ViewId, v: &Value) {
         if !self.ext_watchers.contains(&view) {
             self.ext_watchers.push(view);
@@ -2057,7 +2057,7 @@ impl App {
         }
     }
 
-    /// The store pages and lull://extensions, told what Lull has now.
+    /// The store pages and blumi://extensions, told what blumi has now.
     fn ext_tell_pages(&mut self, failed: bool) {
         let ids = |src: &str| -> Vec<String> { self.extensions.iter().filter(|e| e.source == src).filter_map(|e| e.from.clone()).collect() };
         let msg = json!({"t": "extHave", "chrome": ids("chrome"), "firefox": ids("firefox"), "failed": failed}).to_string();
@@ -2244,7 +2244,7 @@ impl App {
 
     /// Turned on (or to another folder): always as a device joining, what it
     /// agreed before forgotten. Off: this device's files leave the folder;
-    /// what is in Lull stays as it is.
+    /// what is in blumi stays as it is.
     fn sync_turned(&mut self, on: bool) {
         let mut scopes: Vec<String> = vec!["app".into()];
         scopes.extend(self.sync_scopes().into_iter().map(|s| s.0));
@@ -2337,7 +2337,7 @@ impl App {
         seen.sort();
         seen.dedup();
         self.sync_others = seen;
-        self.sync_problem = failed.then(|| "Lull couldn't write to the folder".to_string());
+        self.sync_problem = failed.then(|| "blumi couldn't write to the folder".to_string());
         self.sync_last = crate::sync::now();
         unsafe {
             let _ = windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(self.hwnd), crate::window::TIMER_SYNC, 30_000, None);
@@ -2798,7 +2798,7 @@ impl App {
             }
             self.touch(self.active);
         } else {
-            // Its first visit since Lull started: its row from its file,
+            // Its first visit since blumi started: its row from its file,
             // without the start-afresh setting (that is for the start).
             let id = id.clone();
             self.load_row(&id, false);
@@ -3018,7 +3018,7 @@ impl App {
             let Some(t) = self.tab_mut(id) else { continue };
             let Some(view) = &t.view else { continue };
             let asked = view.eval(
-                "[!!(globalThis.__lullDrafts && __lullDrafts()), scrollX, scrollY]",
+                "[!!(globalThis.__blumiDrafts && __blumiDrafts()), scrollX, scrollY]",
                 move |json| events::post(AppEvent::SleepAsked(id, json)),
             );
             t.asking = asked.is_ok();
@@ -3843,7 +3843,7 @@ impl App {
             .tab(id)
             .map(|t| t.url.clone())
             .or_else(|| self.popups.iter().find(|p| p.page_id == id).map(|p| p.url.clone()));
-        // Lull's own Settings page in a tab (WebView2 said where it's from).
+        // blumi's own Settings page in a tab (WebView2 said where it's from).
         if let ViewEvent::SettingsMessage(json) = &e {
             if self.tab(id).is_some() {
                 if let Ok(v) = serde_json::from_str::<Value>(json) {
@@ -4018,10 +4018,10 @@ impl App {
                     if let (Some((x, y)), Some(v)) = (t.scroll.take(), &t.view) {
                         let _ = v.eval(&format!("scrollTo({x}, {y})"), |_| {});
                     }
-                    // Debug builds: LULL_PROBE is a script each loaded page
+                    // Debug builds: BLUMI_PROBE is a script each loaded page
                     // runs, its answer logged, for tests on the hidden desktop.
                     #[cfg(debug_assertions)]
-                    if let (Ok(js), Some(v)) = (std::env::var("LULL_PROBE"), &t.view) {
+                    if let (Ok(js), Some(v)) = (std::env::var("BLUMI_PROBE"), &t.view) {
                         let url = t.url.clone();
                         let _ = v.eval(&js, move |r| dlog!("probe {url}: {r}"));
                     }
@@ -4138,7 +4138,30 @@ impl App {
     /// What every new document runs first: the blocker's sheet and scripts,
     /// then the pointing mode and the site's hidden things.
     fn page_script(&self) -> String {
-        format!("{}\n{}\n{}\n{}", crate::shield::page_script(), self.curtain.page_script(&Default::default()), FLOAT_WATCH, if self.prefs.passwords_offer { FORMS } else { "" }) + "\n" + STORE
+        format!("{}\n{}\n{}\n{}", crate::shield::page_script(), self.curtain.page_script(&Default::default()), FLOAT_WATCH, if self.prefs.passwords_offer { FORMS } else { "" }) + "\n" + STORE + "\n" + &self.font_script()
+    }
+
+    /// The chosen font for web pages, or nothing when it stays blumi's own.
+    fn font_script(&self) -> String {
+        let font = if self.prefs.font_pages { crate::fonts::chosen(&self.prefs.font) } else { "" };
+        crate::fonts::page_script(font)
+    }
+
+    /// The font setting changed: pages open now take it (or drop it) at
+    /// once, and their next documents get it from the page script.
+    fn font_changed(&self) {
+        self.rescript();
+        let js = self.font_script();
+        for t in &self.tabs {
+            if let Some(v) = &t.view {
+                let _ = v.eval(&js, |_| {});
+            }
+        }
+        for p in &self.popups {
+            if let Some(v) = &p.page {
+                let _ = v.eval(&js, |_| {});
+            }
+        }
     }
 
     /// The page script again, into every page, for their next documents.
@@ -4156,9 +4179,9 @@ impl App {
         }
     }
 
-    /// A lull:// page: lull://memory, or a page saying there is none.
+    /// A blumi:// page: blumi://memory, or a page saying there is none.
     fn answer_internal(&mut self, req: crate::engine::InternalRequest) {
-        let path = req.uri.trim_start_matches("lull://").trim_end_matches('/').to_ascii_lowercase();
+        let path = req.uri.trim_start_matches("blumi://").trim_end_matches('/').to_ascii_lowercase();
         if crate::engine::is_settings_page(&req.uri) {
             let html = self.settings_page();
             self.engine.answer(req, move |_| html);
@@ -4178,13 +4201,13 @@ impl App {
         }
     }
 
-    /// lull://settings: the Settings window's page, its style and script
+    /// blumi://settings: the Settings window's page, its style and script
     /// inside it, without the window's title band.
     fn settings_page(&self) -> String {
         let read = |name: &str| std::fs::read_to_string(self.ui_dir.join(name)).unwrap_or_default();
         read("settings.html")
             .replacen("<html lang=\"en\">", "<html lang=\"en\" class=\"tab\">", 1)
-            .replacen("<title>Lull Settings</title>", "<title>Settings</title>", 1)
+            .replacen("<title>blumi Settings</title>", "<title>Settings</title>", 1)
             .replacen("<link rel=\"stylesheet\" href=\"settings.css\">", &format!("<style>{}</style>", read("settings.css")), 1)
             .replacen("<script src=\"settings.js\"></script>", &format!("<script>{}</script>", read("settings.js")), 1)
     }
@@ -4278,7 +4301,7 @@ impl App {
     }
 
     /// Back or Forward held: every page that way, nearest first, each with
-    /// its site's icon when Lull has one. The view's own pages go by entry
+    /// its site's icon when blumi has one. The view's own pages go by entry
     /// id; carried ones by how many steps away they are.
     fn show_rewind(&mut self) {
         let Some((back, x, y)) = self.rewind.take() else { return };
@@ -4514,8 +4537,8 @@ impl App {
 
     fn set_window_title(&self) {
         let title = match self.active_tab() {
-            Some(t) if !t.url.is_empty() => format!("{} - Lull", t.shown_title()),
-            _ => "Lull".into(),
+            Some(t) if !t.url.is_empty() => format!("{} - blumi", t.shown_title()),
+            _ => "blumi".into(),
         };
         unsafe {
             let _ = SetWindowTextW(self.hwnd, &windows::core::HSTRING::from(title));
@@ -5011,7 +5034,7 @@ impl App {
         }
     }
 
-    /// Addresses (or files) handed to lull.exe by Windows: each in a new
+    /// Addresses (or files) handed to blumi.exe by Windows: each in a new
     /// tab in front. With none, the window just comes forward.
     pub fn open_external(&mut self, links: &[String]) {
         for l in links.iter().take(20) {
@@ -5052,7 +5075,7 @@ impl App {
     /// Settings as a tab: the one already open in this space, else a new one.
     fn open_settings_tab(&mut self) {
         let open = self.tabs.iter().find(|t| crate::engine::is_settings_page(&t.url)).map(|t| t.id);
-        let id = open.unwrap_or_else(|| self.add_tab("lull://settings", None, true));
+        let id = open.unwrap_or_else(|| self.add_tab("blumi://settings", None, true));
         self.activate(id);
         self.ui_dirty = true;
     }
@@ -5068,7 +5091,7 @@ impl App {
     }
 
     /// A message for Settings, wherever it's open. A tab gets it only while
-    /// its page is still lull://settings, as WebView2 itself reports.
+    /// its page is still blumi://settings, as WebView2 itself reports.
     fn settings_post(&self, json: &str) {
         if let Some(s) = &self.settings {
             s.post(json);
@@ -5144,8 +5167,8 @@ impl App {
             "updateCheck" => self.update_check(true),
             "extFind" => self.ext_find(),
             "defaultBrowser" => {
-                // Windows lets only the person choose: its Default apps page, on Lull.
-                let _ = std::process::Command::new("explorer.exe").arg("ms-settings:defaultapps?registeredAppUser=Lull").spawn();
+                // Windows lets only the person choose: its Default apps page, on blumi.
+                let _ = std::process::Command::new("explorer.exe").arg("ms-settings:defaultapps?registeredAppUser=blumi").spawn();
             }
             "extInstall" | "extEnable" | "extPin" | "extRemove" | "extUpdate" | "extOptions" => self.ext_message(t, &v),
             "syncOn" => {
@@ -5198,6 +5221,9 @@ impl App {
                     if key == "passwords.offer" {
                         self.rescript();
                     }
+                    if key == "font" || key == "font.pages" {
+                        self.font_changed();
+                    }
                     if crate::sync::SETTINGS.contains(&key) {
                         self.sync_soon();
                     }
@@ -5239,7 +5265,7 @@ impl App {
         self.ui_dirty = true;
     }
 
-    // ---- messages from Lull's own pages -------------------------------------
+    // ---- messages from blumi's own pages -------------------------------------
 
     fn on_message(&mut self, from: ViewId, v: &Value) {
         let t = v["t"].as_str().unwrap_or("");
@@ -5710,7 +5736,7 @@ impl App {
             "fold" => self.command(Command::Fold),
             "toggleLayout" => self.command(Command::ToggleLayout),
             "settings" => self.open_settings(),
-            // The More menu: Lull's commands, as its keys run them.
+            // The More menu: blumi's commands, as its keys run them.
             "do" => {
                 let c = match v["what"].as_str().unwrap_or("") {
                     "newTab" => Some(Command::NewTab),
@@ -5779,7 +5805,7 @@ impl App {
             let profiles: Vec<Value> = self.profiles.iter().map(|p| json!({"id": p.id, "name": p.name, "personal": p.is_personal(), "current": p.id.eq_ignore_ascii_case(&self.profile)})).collect();
             let sync = json!({"others": self.sync_others, "last": self.sync_last, "problem": self.sync_problem});
             let update = json!({"version": crate::updater::version(), "status": crate::updater::status()});
-            self.settings_post(&json!({"t": "prefs", "prefs": self.prefs, "engines": engines, "filters": self.filters, "spaces": spaces, "profiles": profiles, "sync": sync, "update": update}).to_string());
+            self.settings_post(&json!({"t": "prefs", "prefs": self.prefs, "engines": engines, "filters": self.filters, "spaces": spaces, "profiles": profiles, "sync": sync, "update": update, "fonts": crate::fonts::installed()}).to_string());
         }
     }
 
@@ -6002,10 +6028,10 @@ fn subtree_height(list: &[PinFolder], id: &str) -> usize {
     1 + list.iter().filter(|f| f.parent.as_deref() == Some(id)).map(|f| subtree_height(list, &f.id)).max().unwrap_or(0)
 }
 
-/// Pages that may add extensions: lull://extensions and the stores' own.
+/// Pages that may add extensions: blumi://extensions and the stores' own.
 fn ext_page(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
-    if lower.starts_with("lull://extensions") {
+    if lower.starts_with("blumi://extensions") {
         return true;
     }
     matches!(

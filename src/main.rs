@@ -1,8 +1,8 @@
 #![windows_subsystem = "windows"]
 
-//! Lull: a small, quiet, low-RAM browser for Windows. See PLAN.md.
+//! blumi: a small, quiet, low-RAM browser for Windows. See PLAN.md.
 
-/// Debug builds only: append a line to %LOCALAPPDATA%\Lull\debug.log.
+/// Debug builds only: append a line to %LOCALAPPDATA%\blumi\debug.log.
 macro_rules! dlog {
     ($($t:tt)*) => {
         if cfg!(debug_assertions) {
@@ -30,6 +30,7 @@ mod shield;
 mod shortcuts;
 mod store;
 mod floater;
+mod fonts;
 mod bookmarks;
 mod pins;
 mod vault;
@@ -67,15 +68,15 @@ fn main() -> Result<()> {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
 
-    // Addresses from Windows (Lull as the default browser, a link from
-    // another app): to the Lull already open, if there is one.
+    // Addresses from Windows (blumi as the default browser, a link from
+    // another app): to the blumi already open, if there is one.
     let links: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with("--")).collect();
-    let quiet = cfg!(debug_assertions) && std::env::var_os("LULL_QUIET").is_some();
+    let quiet = cfg!(debug_assertions) && std::env::var_os("BLUMI_QUIET").is_some();
     if !quiet {
         if window::hand_to_running(&links) {
             return Ok(());
         }
-        // Another lull.exe is starting but has no window yet: wait for it.
+        // Another blumi.exe is starting but has no window yet: wait for it.
         if !window::claim_instance() {
             for _ in 0..50 {
                 std::thread::sleep(std::time::Duration::from_millis(100));
@@ -85,6 +86,8 @@ fn main() -> Result<()> {
             }
         }
     }
+    // The folder and passwords from when blumi was called Lull.
+    store::adopt_old_name();
     // A finished update waiting from last time takes its place first.
     updater::settle();
 
@@ -102,7 +105,7 @@ fn main() -> Result<()> {
     }
 
     unsafe {
-        if cfg!(debug_assertions) && std::env::var_os("LULL_QUIET").is_some() {
+        if cfg!(debug_assertions) && std::env::var_os("BLUMI_QUIET").is_some() {
             // Test runs: shown without taking the foreground, on another
             // monitor when there is one, and beneath every other window.
             window::show_quietly(hwnd);

@@ -300,7 +300,7 @@ mod tests {
     fn hosts() {
         assert_eq!(host_of("https://WWW.Example.com:8080/x").as_deref(), Some("example.com"));
         assert_eq!(host_of("https://news.example.org/").as_deref(), Some("news.example.org"));
-        assert_eq!(host_of("lull://memory"), None);
+        assert_eq!(host_of("blumi://memory"), None);
     }
 
     #[test]

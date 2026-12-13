@@ -27,14 +27,14 @@ pub struct SavedTab {
     /// Unix seconds the tab was last in front.
     #[serde(default)]
     pub touched: u64,
-    /// Cached icon file name in Favicons\ (Lull addition).
+    /// Cached icon file name in Favicons\ (blumi addition).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub icon: String,
-    /// Pages before this one, oldest first (Lull addition): Back still
+    /// Pages before this one, oldest first (blumi addition): Back still
     /// works after a restart, loading each page fresh.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub back: Vec<String>,
-    /// Pages after this one, nearest first (Lull addition).
+    /// Pages after this one, nearest first (blumi addition).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forward: Vec<String>,
 }
@@ -48,7 +48,7 @@ pub struct Session {
     /// The sidebar or tab bar is folded away (Search keeps this per window).
     #[serde(default)]
     pub folded: bool,
-    /// The space on screen when Lull last closed (Lull addition, in the
+    /// The space on screen when blumi last closed (blumi addition, in the
     /// first space's file only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,

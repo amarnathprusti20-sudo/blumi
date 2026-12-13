@@ -1,8 +1,8 @@
-# Third-party software in Lull
+# Third-party software in blumi
 
-lull.exe is built from these Rust crates (from `cargo tree`). Each keeps its own licence; their full texts come with each crate's source on crates.io. adblock (MPL-2.0) is used unchanged, and its source is at https://github.com/brave/adblock-rust.
+blumi.exe is built from these Rust crates (from `cargo tree`). Each keeps its own licence; their full texts come with each crate's source on crates.io. adblock (MPL-2.0) is used unchanged, and its source is at https://github.com/brave/adblock-rust.
 
-Lull also uses Microsoft Edge WebView2, which is part of Windows and is not included in the installer. Filter lists you add in Settings are downloaded when Lull runs and keep their own licences; none are shipped with Lull. Parts of Lull are ported from Office Commun's Search (MIT): see LICENSE-Search.
+blumi also uses Microsoft Edge WebView2, which is part of Windows and is not included in the installer. Filter lists you add in Settings are downloaded when blumi runs and keep their own licences; none are shipped with blumi. Parts of blumi are ported from Office Commun's Search (MIT): see LICENSE-Search.
 
 | Crate | Version | Licence |
 |---|---|---|

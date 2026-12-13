@@ -1,4 +1,4 @@
-//! Lull's own pages, built into the exe and written to %LOCALAPPDATA%\Lull\ui
+//! blumi's own pages, built into the exe and written to %LOCALAPPDATA%\blumi\ui
 //! for WebView2 to serve. Debug builds serve the repo's ui\ folder directly,
 //! so a page edit only needs a restart.
 
