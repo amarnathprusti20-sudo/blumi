@@ -103,8 +103,9 @@ impl History {
     }
 
     pub fn save(&mut self) {
-        if self.dirty {
-            crate::store::write_json(&crate::store::file(if self.file.is_empty() { "history.json" } else { &self.file }), &self.visits);
+        if self.dirty
+            && crate::store::write_json(&crate::store::file(if self.file.is_empty() { "history.json" } else { &self.file }), &self.visits)
+        {
             self.dirty = false;
         }
     }

@@ -331,7 +331,7 @@ fn chromium_passwords(state: &Path, logins: &Path) -> (Vec<(String, String, Stri
         if value.is_empty() {
             continue;
         }
-        let plain = if value.starts_with(b"v10") || value.starts_with(b"v11") {
+        let plain = if value.len() >= 15 && (value.starts_with(b"v10") || value.starts_with(b"v11")) {
             key.as_deref().and_then(|k| crate::crypt::aes_gcm_open(k, &value[3..15], &value[15..]))
         } else if value.starts_with(b"v20") {
             None

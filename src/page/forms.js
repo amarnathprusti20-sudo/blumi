@@ -113,4 +113,6 @@
     if (pw) { put(pw, pass); touched.add(pw); lastPw = pw; sent = (user || '') + '\n' + pass; }
     return !!(pw || u);
   };
+  // The page cannot swap Lull's fill for its own.
+  Object.freeze(forms);
 })();

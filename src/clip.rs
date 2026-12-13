@@ -11,6 +11,15 @@ use windows::Win32::{
 const CF_UNICODETEXT: u32 = 13;
 
 pub fn set_text(hwnd: HWND, text: &str) -> bool {
+    put(hwnd, text, false)
+}
+
+/// A password: kept out of Windows' clipboard history and cloud clipboard.
+pub fn set_secret(hwnd: HWND, text: &str) -> bool {
+    put(hwnd, text, true)
+}
+
+fn put(hwnd: HWND, text: &str, secret: bool) -> bool {
     let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
     unsafe {
         if OpenClipboard(Some(hwnd)).is_err() {
@@ -26,6 +35,24 @@ pub fn set_text(hwnd: HWND, text: &str) -> bool {
             std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
             let _ = GlobalUnlock(mem);
             SetClipboardData(CF_UNICODETEXT, Some(HANDLE(mem.0))).ok()?;
+            if secret {
+                use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
+                for name in [windows::core::w!("CanIncludeInClipboardHistory"), windows::core::w!("CanUploadToCloudClipboard")] {
+                    let format = RegisterClipboardFormatW(name);
+                    if let Ok(m) = GlobalAlloc(GMEM_MOVEABLE, 4) {
+                        let p = GlobalLock(m) as *mut u32;
+                        if !p.is_null() {
+                            *p = 0;
+                            let _ = GlobalUnlock(m);
+                            let _ = SetClipboardData(format, Some(HANDLE(m.0)));
+                        }
+                    }
+                }
+                let ex = RegisterClipboardFormatW(windows::core::w!("ExcludeClipboardContentFromMonitorProcessing"));
+                if let Ok(m) = GlobalAlloc(GMEM_MOVEABLE, 1) {
+                    let _ = SetClipboardData(ex, Some(HANDLE(m.0)));
+                }
+            }
             Some(())
         })()
         .is_some();

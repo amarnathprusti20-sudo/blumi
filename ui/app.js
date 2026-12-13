@@ -37,6 +37,7 @@ const col = $('#col'), strip = $('#strip'), hole = $('#hole');
 wv && wv.addEventListener('message', e => {
   const m = e.data;
   if (m.t === 'state') { S = m; render(); }
+  else if (m.t === 'mouseOut') { pointer.in = false; slideAwayLater(); }
   else if (m.t === 'field') openField(m.mode);
   else if (m.t === 'suggest') gotSuggest(m);
   else if (m.t === 'closeField') closeField(true);
@@ -283,15 +284,23 @@ function fillRow(row, t) {
     row.dataset.key = key;
     const label = el('span', 'label');
     label.append(el('span', 'title', t.title), restSpan(t.rest));
-    const slot = el('span', 'slot');
-    const ring = el('span', 'ring'); ring.innerHTML = RING;
-    const x = el('button', 'x'); x.title = 'Close Tab';
-    x.addEventListener('pointerdown', e => e.stopPropagation());
-    x.addEventListener('click', e => { e.stopPropagation(); post({ t: 'close', id: t.id }); });
-    slot.append(ring, x);
+    // The close button stays the same element: a title that keeps changing
+    // (a chat's unread count) must not swallow a click on it.
+    let slot = row.querySelector(':scope > .slot');
+    if (!slot) {
+      slot = el('span', 'slot');
+      const ring = el('span', 'ring'); ring.innerHTML = RING;
+      const x = el('button', 'x'); x.title = 'Close Tab';
+      x.addEventListener('pointerdown', e => e.stopPropagation());
+      x.addEventListener('click', e => { e.stopPropagation(); post({ t: 'close', id: t.id }); });
+      slot.append(ring, x);
+    }
     // A private tab says so: an eye with a line through it.
     const shy = el('span', 'shy', '\uED1A'); shy.title = 'Private';
-    row.replaceChildren(mark(t), label, ...(t.private ? [shy] : []), slot);
+    for (const n of [...row.childNodes]) if (n !== slot) n.remove();
+    row.insertBefore(mark(t), slot.parentNode === row ? slot : null);
+    if (slot.parentNode !== row) row.append(slot);
+    slot.before(label, ...(t.private ? [shy] : []));
   }
   row.title = t.title;
   const c = row.classList;
@@ -731,13 +740,29 @@ $('#sensor').addEventListener('pointerenter', () => { ui.slide = true; clearTime
 // entered, and would never have left.
 const pointer = { x: -1, y: -1, in: false };
 addEventListener('pointermove', e => { pointer.x = e.clientX; pointer.y = e.clientY; pointer.in = true; }, true);
+// The panel reaches the window's edges on the side it is docked to: the
+// margin around its card, where the pointer rests to bring it out, is on it.
 function overPanel(panel) {
   const r = restRect(panel);
-  return pointer.in && !!r && pointer.x >= r.x && pointer.x < r.x + r.w && pointer.y >= r.y && pointer.y < r.y + r.h;
+  if (!pointer.in || !r) return false;
+  let { x, y, w, h } = r;
+  if (panel === col) {
+    if (col.classList.contains('right')) w = innerWidth - x; else { w += x; x = 0; }
+    y = 0; h = innerHeight;
+  } else {
+    h += y; y = 0; x = 0; w = innerWidth;
+  }
+  return pointer.x >= x && pointer.x < x + w && pointer.y >= y && pointer.y < y + h;
+}
+// Back on the panel while it slides off: it stays.
+function stayOut(panel) {
+  clearTimeout(ui.slideTimer);
+  ui.slideAway = false;
+  panel.classList.remove('leaving');
 }
 function slideAway(panel) {
   if (!ui.slide || overPanel(panel) || ui.menu || ui.field && ui.field.kind !== 'blank' && ui.field.kind !== 'float') return;
-  if (ui.slideAway) return; // already on its way
+  if (ui.slideAway || panel.classList.contains('leaving')) return; // already on its way
   ui.slideAway = true;
   clearTimeout(ui.slideTimer);
   ui.slideTimer = setTimeout(() => {
@@ -753,11 +778,16 @@ function slideAwayLater() {
 }
 for (const panel of [col, strip]) {
   panel.addEventListener('pointerleave', () => slideAway(panel));
-  panel.addEventListener('pointerenter', () => { clearTimeout(ui.slideTimer); ui.slideAway = false; panel.classList.remove('leaving'); });
+  panel.addEventListener('pointerenter', () => stayOut(panel));
 }
 // Off the panel anywhere else in the window, or off the UI altogether (onto
 // the page, or out of the window).
-addEventListener('pointermove', () => { if (ui.slide) { const p = sidebar() ? col : strip; if (!overPanel(p)) slideAway(p); } });
+addEventListener('pointermove', () => {
+  if (!ui.slide) return;
+  const p = sidebar() ? col : strip;
+  if (!overPanel(p)) slideAway(p);
+  else if (ui.slideAway || p.classList.contains('leaving')) stayOut(p);
+});
 document.documentElement.addEventListener('pointerleave', () => { pointer.in = false; slideAwayLater(); });
 
 // ---------------------------------------------------------------- tabs: click, drag, menu
@@ -784,10 +814,13 @@ function tabDown(e, row) {
     row.removeEventListener('pointermove', move);
     row.removeEventListener('pointerup', up);
     row.removeEventListener('pointercancel', up);
+    row.removeEventListener('lostpointercapture', up);
     const drag = ui.drag; ui.drag = null;
     row.classList.remove('dragging');
     row.style.transform = '';
-    if (drag && drag.moved) {
+    // Only a real release moves the tab: a cancelled drag, or one whose row
+    // was moved under it (a new tab opening), puts it back.
+    if (drag && drag.moved && ev.type === 'pointerup') {
       const pos = vertical ? ev.clientY : ev.clientX;
       const others = [...container.querySelectorAll('.tab:not(.ghost)')].filter(r => r !== row);
       let to = others.length;
@@ -804,6 +837,7 @@ function tabDown(e, row) {
   row.addEventListener('pointermove', move);
   row.addEventListener('pointerup', up);
   row.addEventListener('pointercancel', up);
+  row.addEventListener('lostpointercapture', up);
 }
 
 for (const area of [$('.list', col), $('.tabs', strip), $('.band', col)]) {
@@ -1265,10 +1299,12 @@ function closeField(refocusPage, quiet) {
       grip.classList.remove('on');
       grip.removeEventListener('pointermove', move);
       grip.removeEventListener('pointerup', up);
+      grip.removeEventListener('lostpointercapture', up);
       post({ t: 'sidebarWidth', w, done: true });
     };
     grip.addEventListener('pointermove', move);
     grip.addEventListener('pointerup', up);
+    grip.addEventListener('lostpointercapture', up);
   });
   grip.addEventListener('dblclick', () => post({ t: 'sidebarWidth', w: 232, done: true }));
 }
@@ -1308,7 +1344,7 @@ function sendRegions() {
     R.min = rect(panel.querySelector('.cap.min'));
     R.max = rect(panel.querySelector('.cap.max'));
     R.close = rect(panel.querySelector('.cap.close'));
-    for (const e of ['#menu', '#chip', '#look', '#notice', '#veils', '#spacecard', '#pop', '#sensor.on', '#peek', '#pwcard']) {
+    for (const e of ['#menu', '#chip', '#look', '#veils', '#spacecard', '#pop', '#sensor.on', '#peek', '#pwcard']) {
       const n = $(e); if (n && !n.hidden) { const r = rect(n); if (r) R.capture.push(r); }
     }
     if (ui.slide) { const r = restRect(panel); if (r) R.capture.push(r); }
@@ -1746,7 +1782,7 @@ function feedRow(item, depth) {
   r.style.paddingLeft = (24 + 14 * depth) + 'px';
   r.title = item.link;
   r.append(el('span', 'ptitle', item.title));
-  r.addEventListener('click', () => post({ t: 'go', text: item.link, how: 'newTab', shift: false }));
+  r.addEventListener('click', () => post({ t: 'go', text: item.link, how: 'new', shift: false }));
   return r;
 }
 
@@ -1942,9 +1978,10 @@ function renderSplit() {
       d.setPointerCapture(e.pointerId);
       const card = S.card;
       const move = ev => post({ t: 'splitSeam', lane: s.lane, index: s.index, at: s.upright ? ev.clientX - card.x : ev.clientY - card.y });
-      const up = () => { d.removeEventListener('pointermove', move); d.removeEventListener('pointerup', up); };
+      const up = () => { d.removeEventListener('pointermove', move); d.removeEventListener('pointerup', up); d.removeEventListener('lostpointercapture', up); };
       d.addEventListener('pointermove', move);
       d.addEventListener('pointerup', up);
+      d.addEventListener('lostpointercapture', up);
     });
     d.addEventListener('dblclick', () => post({ t: 'splitEven' }));
     d.addEventListener('contextmenu', e => { e.preventDefault(); splitMenu(e.clientX, e.clientY); });

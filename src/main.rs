@@ -71,8 +71,19 @@ fn main() -> Result<()> {
     // another app): to the Lull already open, if there is one.
     let links: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with("--")).collect();
     let quiet = cfg!(debug_assertions) && std::env::var_os("LULL_QUIET").is_some();
-    if !quiet && window::hand_to_running(&links) {
-        return Ok(());
+    if !quiet {
+        if window::hand_to_running(&links) {
+            return Ok(());
+        }
+        // Another lull.exe is starting but has no window yet: wait for it.
+        if !window::claim_instance() {
+            for _ in 0..50 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if window::hand_to_running(&links) {
+                    return Ok(());
+                }
+            }
+        }
     }
     // A finished update waiting from last time takes its place first.
     updater::settle();

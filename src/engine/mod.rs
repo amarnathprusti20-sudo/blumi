@@ -512,6 +512,24 @@ impl View {
                     &mut token,
                 )?;
 
+                // Its renderer gone, a page of Lull's own comes straight back:
+                // the window is unusable without its tabs and address.
+                webview.add_ProcessFailed(
+                    &ProcessFailedEventHandler::create(Box::new(|wv, args| {
+                        if let (Some(wv), Some(args)) = (wv, args) {
+                            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                            args.ProcessFailedKind(&mut kind)?;
+                            if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE
+                            {
+                                let _ = wv.Reload();
+                            }
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                )?;
+
                 // Lull's own pages never leave their origin.
                 webview.add_NavigationStarting(
                     &NavigationStartingEventHandler::create(Box::new(|_, args| {

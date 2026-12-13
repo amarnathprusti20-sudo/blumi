@@ -109,6 +109,23 @@ pub fn hand_to_running(links: &[String]) -> bool {
     }
 }
 
+/// Whether this is the only lull.exe starting or running. Held until the
+/// process ends, so two started together (several links opened at once)
+/// cannot both open a window and overwrite each other's files.
+pub fn claim_instance() -> bool {
+    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+    use windows::Win32::System::Threading::CreateMutexW;
+    unsafe {
+        match CreateMutexW(None, false, w!("Local\\LullBrowserInstance")) {
+            Ok(h) => {
+                let _ = h; // never closed: Windows lets go of it when the process ends
+                GetLastError() != ERROR_ALREADY_EXISTS
+            }
+            Err(_) => true,
+        }
+    }
+}
+
 /// WM_COPYDATA's mark for links handed over by another lull.exe.
 const LULL_LINKS: usize = 0x4C554C4C;
 
@@ -185,15 +202,27 @@ fn save_placement(hwnd: HWND) {
     }
 }
 
+thread_local! {
+    // A save already on its way: arming its timer again would restart the
+    // wait, and a page that changes its title every second would put the
+    // save off for good.
+    static SAVE_DUE: Cell<bool> = const { Cell::new(false) };
+    static HISTORY_DUE: Cell<bool> = const { Cell::new(false) };
+}
+
 pub fn schedule_save(hwnd: HWND) {
-    unsafe {
-        SetTimer(Some(hwnd), TIMER_SESSION, 1200, None);
+    if !SAVE_DUE.with(|d| d.replace(true)) {
+        unsafe {
+            SetTimer(Some(hwnd), TIMER_SESSION, 1200, None);
+        }
     }
 }
 
 pub fn schedule_history(hwnd: HWND) {
-    unsafe {
-        SetTimer(Some(hwnd), TIMER_HISTORY, 5000, None);
+    if !HISTORY_DUE.with(|d| d.replace(true)) {
+        unsafe {
+            SetTimer(Some(hwnd), TIMER_HISTORY, 5000, None);
+        }
     }
 }
 
@@ -276,6 +305,13 @@ fn target_id(t: Target) -> u64 {
 fn send(app: &App, t: Target, m: Mouse, keys: u32, p: POINT) {
     if let Some(v) = app.view_of(t) {
         v.send_mouse(m, keys, app.local(t, p));
+    }
+    // WebView2 gives the page no pointerleave for a forwarded leave, so the
+    // UI hears it from Lull: the slid-out sidebar can then fold away.
+    if matches!((t, m), (Target::Ui, Mouse::Leave)) {
+        if let Some(ui) = &app.ui {
+            let _ = ui.post_json(r#"{"t":"mouseOut"}"#);
+        }
     }
 }
 
@@ -360,6 +396,16 @@ fn mouse(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
                 CAPTURE.with(|c| c.set(None));
                 unsafe {
                     let _ = ReleaseCapture();
+                }
+                // Let go outside the window: no move or leave follows, so
+                // the view hears now that the pointer is gone.
+                let mut rc = RECT::default();
+                let inside = unsafe { GetClientRect(hwnd, &mut rc).is_ok() }
+                    && p.x >= rc.left && p.x < rc.right && p.y >= rc.top && p.y < rc.bottom;
+                if !inside {
+                    send(app, target, Mouse::Leave, 0, p);
+                    LAST.with(|l| l.set(None));
+                    HOVER.with(|h| h.set(u64::MAX));
                 }
             }
         }
@@ -569,10 +615,16 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 let _ = KillTimer(Some(hwnd), wparam.0);
                 match wparam.0 {
                     TIMER_SESSION => {
-                        with_app(|app| app.save_session());
+                        SAVE_DUE.with(|d| d.set(false));
+                        if with_app(|app| app.save_session()).is_none() {
+                            schedule_save(hwnd); // the app is busy (a file picker): try again
+                        }
                     }
                     TIMER_HISTORY => {
-                        with_app(|app| app.save_history());
+                        HISTORY_DUE.with(|d| d.set(false));
+                        if with_app(|app| app.save_history()).is_none() {
+                            schedule_history(hwnd);
+                        }
                     }
                     TIMER_SLEEP => {
                         with_app(|app| {
@@ -659,11 +711,28 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 LRESULT(0)
             }
             WM_CLOSE => {
+                // A file picker holds the app: closing now would skip saving.
+                // The picker owns the moment; close once it is done.
+                if APP.with(|a| a.try_borrow_mut().is_err()) {
+                    return LRESULT(0);
+                }
                 save_placement(hwnd);
                 with_app(|app| app.shutdown());
                 let app = APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.take()));
                 drop(app);
                 let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
+            WM_ENDSESSION => {
+                // Windows signing out, restarting or shutting down sends no
+                // WM_CLOSE: save now, the process ends after this.
+                if wparam.0 != 0 {
+                    save_placement(hwnd);
+                    with_app(|app| {
+                        app.save_session();
+                        app.save_history();
+                    });
+                }
                 LRESULT(0)
             }
             WM_DESTROY => {

@@ -1599,8 +1599,11 @@ impl App {
                     return;
                 }
                 if let Some(pass) = crate::vault::get(&site, &account) {
+                    // Filled only into the page the account was offered on:
+                    // a page that has just moved elsewhere gets nothing.
                     let js = format!(
-                        "window.__lullForms && window.__lullForms.fill({}, {})",
+                        "location.origin === {} && window.__lullForms && window.__lullForms.fill({}, {})",
+                        serde_json::to_string(&origin_of(&tab.url)).unwrap_or_default(),
                         serde_json::to_string(&account).unwrap_or_default(),
                         serde_json::to_string(&pass).unwrap_or_default()
                     );
@@ -1674,7 +1677,7 @@ impl App {
             }
             let pass = crate::vault::get(&site, &account).unwrap_or_default();
             if copy {
-                crate::clip::set_text(s.hwnd(), &pass);
+                crate::clip::set_secret(s.hwnd(), &pass);
                 s.post(&json!({"t": "passwordShown", "site": site, "account": account, "copied": true}).to_string());
             } else {
                 s.post(&json!({"t": "passwordShown", "site": site, "account": account, "password": pass}).to_string());
@@ -5022,7 +5025,7 @@ impl App {
         }
         let id = v["id"].as_u64().unwrap_or(self.active);
         let text = v["text"].as_str().unwrap_or("");
-        if let Some(i) = self.popup_of(from) {
+        if let Some(i) = self.popups.iter().position(|p| p.band_id == from) {
             match t {
                 "ready" => self.popups[i].push(),
                 "win" => self.popups[i].door(v["a"].as_str().unwrap_or("")),
@@ -5159,12 +5162,18 @@ impl App {
             self.ui_dirty = true;
             return;
         }
+        // Everything below is the main UI's. A page whose tab or pop-up has
+        // just closed still has messages in the queue: they are not its.
+        if from != UI_ID {
+            return;
+        }
         match t {
             "log" => {
                 dlog!("js: {}", v["text"].as_str().unwrap_or(""));
             }
             "ready" => {
                 self.ui_ready = true;
+                self.ui_dirty = true; // a reloaded UI starts empty: give it the state again
                 self.set_window_title();
                 if self.active_tab().map(|t| t.blank()).unwrap_or(false) {
                     self.open_field("blank");
@@ -5824,8 +5833,11 @@ impl App {
             rows.push((id.clone(), row(&p.tabs, p.active, &p.groups, &p.splits)));
         }
         // The first space's file also says what the window looked like.
+        // Unreadable just now: leave the file be rather than write it empty.
         if !rows.iter().any(|(id, _)| id == spaces::FIRST_ID) {
-            rows.push((spaces::FIRST_ID.to_string(), Session::load().unwrap_or_default()));
+            if let Some(s) = Session::load() {
+                rows.push((spaces::FIRST_ID.to_string(), s));
+            }
         }
         for (id, mut s) in rows {
             if id == spaces::FIRST_ID {
@@ -5907,4 +5919,24 @@ fn ext_page(url: &str) -> bool {
 
 fn site_of_tab_or_empty(url: &str) -> String {
     crate::vault::site_of(url).unwrap_or_default()
+}
+
+/// `scheme://host[:port]` of an address, as `location.origin` gives it.
+fn origin_of(url: &str) -> String {
+    let Some(i) = url.find("://") else { return String::new() };
+    let rest = &url[i + 3..];
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host = &rest[..end];
+    let host = host.rsplit_once('@').map(|(_, h)| h).unwrap_or(host);
+    format!("{}://{}", url[..i].to_ascii_lowercase(), host.to_ascii_lowercase())
+}
+
+#[cfg(test)]
+mod origin_tests {
+    #[test]
+    fn origin_of() {
+        assert_eq!(super::origin_of("https://Accounts.Example.com/login?x=1"), "https://accounts.example.com");
+        assert_eq!(super::origin_of("http://localhost:8765/a"), "http://localhost:8765");
+        assert_eq!(super::origin_of("https://u:p@site.com#h"), "https://site.com");
+    }
 }
