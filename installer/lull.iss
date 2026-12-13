@@ -12,6 +12,8 @@
 #endif
 
 [Setup]
+; Tells Windows its browser list changed, so Default apps lists Lull at once.
+ChangesAssociations=yes
 AppId={{6E2B7A4C-4C1E-4B8E-9A55-1A7C3D0F4E21}
 AppName=Lull
 AppVersion={#Version}

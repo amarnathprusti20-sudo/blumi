@@ -498,6 +498,8 @@ function render() {
     group('Opening', [
       item('When Lull opens', 'Your last tabs come back as they were, or a new tab on its own',
         seg([[false, 'Last session'], [true, 'New tab']], !!P['start.fresh'], v => set('start.fresh', v))),
+      item('Settings opens', 'In a tab like any page, or in its own small window',
+        seg([[false, 'In a tab'], [true, 'In a window']], !!P['settings.window'], v => set('settings.window', v))),
     ]),
   );
   if (focused) { const f = document.getElementById(focused); if (f) f.focus(); }

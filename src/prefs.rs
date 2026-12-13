@@ -174,6 +174,9 @@ pub struct Prefs {
     /// too, each running its own copy there (Search: everywhere).
     #[serde(rename = "extensions.everywhere", default = "yes")]
     pub extensions_everywhere: bool,
+    /// Settings in its own small window (Search's way) rather than a tab.
+    #[serde(rename = "settings.window", default)]
+    pub settings_window: bool,
     /// The folder synced through (Search's sync.folder); empty: off.
     #[serde(rename = "sync.folder", default)]
     pub sync_folder: String,

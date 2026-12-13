@@ -427,6 +427,8 @@ pub struct App {
     session_dirty: bool,
     ui_dirty: bool,
     settings: Option<SettingsWindow>,
+    /// The tab showing lull://settings, once its page has said it's ready.
+    settings_tab: Option<ViewId>,
     popups: Vec<Popup>,
     pub last_middle: Option<Instant>,
     /// When a page last got a left or middle press (pop-unders come with one).
@@ -574,6 +576,7 @@ impl App {
             session_dirty: false,
             ui_dirty: true,
             settings: None,
+            settings_tab: None,
             popups: Vec::new(),
             last_middle: None,
             last_press: None,
@@ -1645,9 +1648,9 @@ impl App {
 
     /// Settings › Passwords: every kept site and account, never a secret.
     fn push_passwords(&self) {
-        if let Some(s) = &self.settings {
+        if self.settings_open() {
             let list = crate::vault::list();
-            s.post(&json!({"t": "passwords", "list": list, "never": crate::vault::never()}).to_string());
+            self.settings_post(&json!({"t": "passwords", "list": list, "never": crate::vault::never()}).to_string());
         }
     }
 
@@ -1655,7 +1658,10 @@ impl App {
     fn password_reveal(&mut self, v: &Value, copy: bool) {
         let site = v["site"].as_str().unwrap_or("").to_string();
         let account = v["account"].as_str().unwrap_or("").to_string();
-        let Some(owner) = self.settings.as_ref().map(|s| s.hwnd()) else { return };
+        if !self.settings_open() {
+            return;
+        }
+        let owner = self.settings_owner();
         self.hello_ticket += 1;
         let ticket = self.hello_ticket;
         self.hello_waiting = Some((ticket, site, account, copy));
@@ -1670,17 +1676,19 @@ impl App {
                 continue;
             }
             self.hello_waiting = None;
-            let Some(s) = &self.settings else { continue };
+            if !self.settings_open() {
+                continue;
+            }
             if !ok {
-                s.post(&json!({"t": "passwordShown", "site": site, "account": account, "refused": true}).to_string());
+                self.settings_post(&json!({"t": "passwordShown", "site": site, "account": account, "refused": true}).to_string());
                 continue;
             }
             let pass = crate::vault::get(&site, &account).unwrap_or_default();
             if copy {
-                crate::clip::set_secret(s.hwnd(), &pass);
-                s.post(&json!({"t": "passwordShown", "site": site, "account": account, "copied": true}).to_string());
+                crate::clip::set_secret(self.settings_owner(), &pass);
+                self.settings_post(&json!({"t": "passwordShown", "site": site, "account": account, "copied": true}).to_string());
             } else {
-                s.post(&json!({"t": "passwordShown", "site": site, "account": account, "password": pass}).to_string());
+                self.settings_post(&json!({"t": "passwordShown", "site": site, "account": account, "password": pass}).to_string());
             }
         }
     }
@@ -1688,9 +1696,9 @@ impl App {
     // ---- import (after Search's Import.swift) --------------------------------
 
     fn push_import_sources(&self) {
-        if let Some(s) = &self.settings {
+        if self.settings_open() {
             let sources = crate::import::sources();
-            s.post(&json!({"t": "importSources", "sources": sources}).to_string());
+            self.settings_post(&json!({"t": "importSources", "sources": sources}).to_string());
         }
     }
 
@@ -1722,7 +1730,10 @@ impl App {
 
     /// A bookmarks .html or a passwords .csv picked in Settings.
     fn import_file(&mut self, kind: &str, v: &Value) {
-        let Some(owner) = self.settings.as_ref().map(|s| s.hwnd()) else { return };
+        if !self.settings_open() {
+            return;
+        }
+        let owner = self.settings_owner();
         let path = if cfg!(debug_assertions) && v["path"].is_string() {
             v["path"].as_str().map(str::to_string)
         } else if kind == "passwords" {
@@ -1764,8 +1775,8 @@ impl App {
             if history > 0 {
                 self.history.save();
             }
-            if let Some(s) = &self.settings {
-                s.post(&json!({"t": "imported", "name": im.name, "bookmarks": bookmarks, "history": history, "passwords": im.passwords, "sealed": im.found.sealed}).to_string());
+            if self.settings_open() {
+                self.settings_post(&json!({"t": "imported", "name": im.name, "bookmarks": bookmarks, "history": history, "passwords": im.passwords, "sealed": im.found.sealed}).to_string());
             }
             self.push_passwords();
         }
@@ -1890,7 +1901,7 @@ impl App {
     }
 
     fn push_extensions(&self) {
-        if let Some(s) = &self.settings {
+        if self.settings_open() {
             let list: Vec<Value> = self
                 .extensions
                 .iter()
@@ -1900,7 +1911,7 @@ impl App {
                     v
                 })
                 .collect();
-            s.post(&json!({"t": "extensions", "list": list, "busy": self.ext_busy, "note": self.ext_note}).to_string());
+            self.settings_post(&json!({"t": "extensions", "list": list, "busy": self.ext_busy, "note": self.ext_note}).to_string());
         }
     }
 
@@ -1960,7 +1971,7 @@ impl App {
     /// Settings › Extensions asked to add one: a store link (fetched on a
     /// thread), a package file, or an unpacked folder.
     fn ext_install(&mut self, v: &Value) {
-        let owner = self.settings.as_ref().map(|s| s.hwnd()).unwrap_or(self.hwnd);
+        let owner = self.settings_owner();
         let hwnd = self.hwnd.0 as isize;
         match v["how"].as_str().unwrap_or("") {
             "link" => {
@@ -3832,6 +3843,20 @@ impl App {
             .tab(id)
             .map(|t| t.url.clone())
             .or_else(|| self.popups.iter().find(|p| p.page_id == id).map(|p| p.url.clone()));
+        // Lull's own Settings page in a tab (WebView2 said where it's from).
+        if let ViewEvent::SettingsMessage(json) = &e {
+            if self.tab(id).is_some() {
+                if let Ok(v) = serde_json::from_str::<Value>(json) {
+                    if v["t"] == "ready" {
+                        self.settings_tab = Some(id);
+                    }
+                    if self.settings_tab == Some(id) {
+                        self.settings_message(&v);
+                    }
+                }
+            }
+            return;
+        }
         if let Some(url) = &page_url {
             match &e {
                 ViewEvent::Message(json) => {
@@ -3864,6 +3889,9 @@ impl App {
                     return;
                 }
                 ViewEvent::DocStart => {
+                    if self.settings_tab == Some(id) {
+                        self.settings_tab = None;
+                    }
                     if let (Some(js), Some(v)) = (crate::shield::custom_cosmetics(url), self.page_view(id)) {
                         let _ = v.eval(&js, |_| {});
                     }
@@ -4042,7 +4070,7 @@ impl App {
                     self.close(id);
                 }
             }
-            ViewEvent::Message(_) | ViewEvent::Cursor(_) | ViewEvent::Internal(_) | ViewEvent::DocStart => {}
+            ViewEvent::Message(_) | ViewEvent::SettingsMessage(_) | ViewEvent::Cursor(_) | ViewEvent::Internal(_) | ViewEvent::DocStart => {}
         }
         self.ui_dirty = true;
         self.session_dirty = true;
@@ -4131,7 +4159,10 @@ impl App {
     /// A lull:// page: lull://memory, or a page saying there is none.
     fn answer_internal(&mut self, req: crate::engine::InternalRequest) {
         let path = req.uri.trim_start_matches("lull://").trim_end_matches('/').to_ascii_lowercase();
-        if path == "extensions" || path.starts_with("extensions?") {
+        if crate::engine::is_settings_page(&req.uri) {
+            let html = self.settings_page();
+            self.engine.answer(req, move |_| html);
+        } else if path == "extensions" || path.starts_with("extensions?") {
             self.engine.answer(req, move |_| ADDONS.to_string());
         } else if path == "memory" {
             let counts = crate::memory::TabCounts {
@@ -4145,6 +4176,17 @@ impl App {
             let uri = req.uri.clone();
             self.engine.answer(req, move |_| crate::memory::not_found(&uri));
         }
+    }
+
+    /// lull://settings: the Settings window's page, its style and script
+    /// inside it, without the window's title band.
+    fn settings_page(&self) -> String {
+        let read = |name: &str| std::fs::read_to_string(self.ui_dir.join(name)).unwrap_or_default();
+        read("settings.html")
+            .replacen("<html lang=\"en\">", "<html lang=\"en\" class=\"tab\">", 1)
+            .replacen("<title>Lull Settings</title>", "<title>Settings</title>", 1)
+            .replacen("<link rel=\"stylesheet\" href=\"settings.css\">", &format!("<style>{}</style>", read("settings.css")), 1)
+            .replacen("<script src=\"settings.js\"></script>", &format!("<script>{}</script>", read("settings.js")), 1)
     }
 
     fn on_favicon(&mut self, id: ViewId, uri: &str, png: Option<Vec<u8>>, page: &str) {
@@ -4988,6 +5030,9 @@ impl App {
     }
 
     fn open_settings(&mut self) {
+        if !self.prefs.settings_window {
+            return self.open_settings_tab();
+        }
         if let Some(s) = &self.settings {
             s.show();
             return;
@@ -5004,6 +5049,50 @@ impl App {
         }
     }
 
+    /// Settings as a tab: the one already open in this space, else a new one.
+    fn open_settings_tab(&mut self) {
+        let open = self.tabs.iter().find(|t| crate::engine::is_settings_page(&t.url)).map(|t| t.id);
+        let id = open.unwrap_or_else(|| self.add_tab("lull://settings", None, true));
+        self.activate(id);
+        self.ui_dirty = true;
+    }
+
+    /// Whether Settings is open somewhere: its window, or a tab.
+    fn settings_open(&self) -> bool {
+        self.settings.is_some() || self.settings_tab.is_some()
+    }
+
+    /// The window Settings' pickers and Windows Hello belong to.
+    fn settings_owner(&self) -> HWND {
+        self.settings.as_ref().map(|s| s.hwnd()).unwrap_or(self.hwnd)
+    }
+
+    /// A message for Settings, wherever it's open. A tab gets it only while
+    /// its page is still lull://settings, as WebView2 itself reports.
+    fn settings_post(&self, json: &str) {
+        if let Some(s) = &self.settings {
+            s.post(json);
+        }
+        if let Some(view) = self.settings_tab.and_then(|id| self.tab(id)).and_then(|t| t.view.as_ref()) {
+            if crate::engine::is_settings_page(&view.source()) {
+                let _ = view.post_json(json);
+            }
+        }
+    }
+
+    /// Settings › Opening › Settings opens changed: Settings moves there now.
+    fn settings_moved(&mut self) {
+        if self.prefs.settings_window {
+            if let Some(id) = self.settings_tab.take() {
+                self.open_settings();
+                self.close(id);
+            }
+        } else if let Some(s) = self.settings.take() {
+            s.close();
+            self.open_settings_tab();
+        }
+    }
+
     pub fn fit_settings(&self) {
         if let Some(s) = &self.settings {
             s.fit();
@@ -5014,6 +5103,140 @@ impl App {
         if let Some(s) = &self.settings {
             s.focus();
         }
+    }
+
+    /// A message from Settings, in its window or its tab.
+    fn settings_message(&mut self, v: &Value) {
+        let t = v["t"].as_str().unwrap_or("");
+        match t {
+            "ready" => {
+                self.push_prefs_to_settings();
+                self.fit_settings();
+            }
+            "win" => {
+                if let Some(s) = &self.settings {
+                    s.door(v["a"].as_str().unwrap_or(""));
+                }
+            }
+            "filtersUpdate" => self.filters_start(true),
+            "passwords" => self.push_passwords(),
+            "passwordShow" => self.password_reveal(&v, false),
+            "passwordCopy" => self.password_reveal(&v, true),
+            "passwordDelete" => {
+                crate::vault::delete(v["site"].as_str().unwrap_or(""), v["account"].as_str().unwrap_or(""));
+                self.push_passwords();
+            }
+            "passwordAdd" => {
+                let site = v["site"].as_str().and_then(|s| address::url_from(s)).and_then(|u| crate::vault::site_of(&u));
+                if let (Some(site), Some(pass)) = (site, v["password"].as_str()) {
+                    crate::vault::save(&site, v["account"].as_str().unwrap_or("").trim(), pass);
+                }
+                self.push_passwords();
+            }
+            "neverRemove" => {
+                let site = v["site"].as_str().unwrap_or("");
+                let never: Vec<String> = crate::vault::never().into_iter().filter(|s| s != site).collect();
+                crate::vault::set_never(&never);
+                self.push_passwords();
+            }
+            "importSources" => self.push_import_sources(),
+            "extensions" => self.push_extensions(),
+            "updateCheck" => self.update_check(true),
+            "extFind" => self.ext_find(),
+            "defaultBrowser" => {
+                // Windows lets only the person choose: its Default apps page, on Lull.
+                let _ = std::process::Command::new("explorer.exe").arg("ms-settings:defaultapps?registeredAppUser=Lull").spawn();
+            }
+            "extInstall" | "extEnable" | "extPin" | "extRemove" | "extUpdate" | "extOptions" => self.ext_message(t, &v),
+            "syncOn" => {
+                let owner = self.settings_owner();
+                let path = if cfg!(debug_assertions) && v["path"].is_string() {
+                    v["path"].as_str().map(str::to_string)
+                } else {
+                    crate::window::pick_folder(owner, "Choose a folder your computers share, in OneDrive or Dropbox for example")
+                };
+                if let Some(path) = path {
+                    if !self.prefs.sync_folder.is_empty() {
+                        self.sync_turned(false);
+                    }
+                    self.prefs.sync_folder = path;
+                    self.prefs.save();
+                    self.sync_turned(true);
+                }
+                self.push_prefs_to_settings();
+            }
+            "syncOff" => {
+                self.sync_turned(false);
+                self.push_prefs_to_settings();
+            }
+            "syncNow" => {
+                self.sync_pass();
+                self.push_prefs_to_settings();
+            }
+            "import" => self.import_start(&v),
+            "importFile" => {
+                let kind = v["kind"].as_str().unwrap_or("bookmarks").to_string();
+                self.import_file(&kind, &v);
+            }
+            "profileNew" | "profileRename" | "profileDelete" => {
+                let id = v["id"].as_str().unwrap_or("").to_string();
+                let name = v["name"].as_str().unwrap_or("").to_string();
+                match t {
+                    "profileNew" => self.profile_new(&name),
+                    "profileRename" => self.profile_rename(&id, &name),
+                    _ => self.profile_delete(&id),
+                }
+                self.push_prefs_to_settings();
+            }
+            "set" => {
+                let key = v["key"].as_str().unwrap_or("");
+                let lists_before = self.prefs.shield_lists.clone();
+                if self.prefs.set(key, v["value"].clone()) {
+                    for gone in lists_before.iter().filter(|l| !self.prefs.shield_lists.contains(l)) {
+                        crate::shield::custom::forget(gone);
+                    }
+                    if key == "passwords.offer" {
+                        self.rescript();
+                    }
+                    if crate::sync::SETTINGS.contains(&key) {
+                        self.sync_soon();
+                    }
+                    if matches!(key, "shield" | "shield.custom" | "shield.myFilters" | "shield.lists") {
+                        self.filters_start(false);
+                    }
+                    self.prefs.save();
+                    if key == "settings.window" {
+                        self.settings_moved();
+                    }
+                    // Hide the column: it folds now (and comes out when
+                    // turned off); back to the column, it rests that way.
+                    if key == "sidebar.hides" || key == "sidebar" {
+                        let folded = self.prefs.sidebar && self.prefs.sidebar_hides;
+                        if folded != self.folded {
+                            self.folded = folded;
+                            self.animate_next = key == "sidebar.hides";
+                            self.session_dirty = true;
+                        }
+                    }
+                    if key.starts_with("shield") {
+                        self.shield_changed();
+                    }
+                    if key == "look" {
+                        if let Some(ui) = &self.ui {
+                            let _ = ui.set_color_scheme(&self.prefs.look);
+                        }
+                        crate::window::set_dark(self.hwnd, &self.prefs.look);
+                        if let Some(s) = &self.settings {
+                            crate::window::set_dark(s.hwnd, &self.prefs.look);
+                        }
+                    }
+                    self.layout();
+                }
+                self.push_prefs_to_settings();
+            }
+            _ => {}
+        }
+        self.ui_dirty = true;
     }
 
     // ---- messages from Lull's own pages -------------------------------------
@@ -5034,133 +5257,7 @@ impl App {
             return;
         }
         if from == SETTINGS_ID {
-            match t {
-                "ready" => {
-                    self.push_prefs_to_settings();
-                    self.fit_settings();
-                }
-                "win" => {
-                    if let Some(s) = &self.settings {
-                        s.door(v["a"].as_str().unwrap_or(""));
-                    }
-                }
-                "filtersUpdate" => self.filters_start(true),
-                "passwords" => self.push_passwords(),
-                "passwordShow" => self.password_reveal(&v, false),
-                "passwordCopy" => self.password_reveal(&v, true),
-                "passwordDelete" => {
-                    crate::vault::delete(v["site"].as_str().unwrap_or(""), v["account"].as_str().unwrap_or(""));
-                    self.push_passwords();
-                }
-                "passwordAdd" => {
-                    let site = v["site"].as_str().and_then(|s| address::url_from(s)).and_then(|u| crate::vault::site_of(&u));
-                    if let (Some(site), Some(pass)) = (site, v["password"].as_str()) {
-                        crate::vault::save(&site, v["account"].as_str().unwrap_or("").trim(), pass);
-                    }
-                    self.push_passwords();
-                }
-                "neverRemove" => {
-                    let site = v["site"].as_str().unwrap_or("");
-                    let never: Vec<String> = crate::vault::never().into_iter().filter(|s| s != site).collect();
-                    crate::vault::set_never(&never);
-                    self.push_passwords();
-                }
-                "importSources" => self.push_import_sources(),
-                "extensions" => self.push_extensions(),
-                "updateCheck" => self.update_check(true),
-                "extFind" => self.ext_find(),
-                "defaultBrowser" => {
-                    // Windows lets only the person choose: its Default apps page, on Lull.
-                    let _ = std::process::Command::new("explorer.exe").arg("ms-settings:defaultapps?registeredAppUser=Lull").spawn();
-                }
-                "extInstall" | "extEnable" | "extPin" | "extRemove" | "extUpdate" | "extOptions" => self.ext_message(t, &v),
-                "syncOn" => {
-                    let owner = self.settings.as_ref().map(|s| s.hwnd()).unwrap_or(self.hwnd);
-                    let path = if cfg!(debug_assertions) && v["path"].is_string() {
-                        v["path"].as_str().map(str::to_string)
-                    } else {
-                        crate::window::pick_folder(owner, "Choose a folder your computers share, in OneDrive or Dropbox for example")
-                    };
-                    if let Some(path) = path {
-                        if !self.prefs.sync_folder.is_empty() {
-                            self.sync_turned(false);
-                        }
-                        self.prefs.sync_folder = path;
-                        self.prefs.save();
-                        self.sync_turned(true);
-                    }
-                    self.push_prefs_to_settings();
-                }
-                "syncOff" => {
-                    self.sync_turned(false);
-                    self.push_prefs_to_settings();
-                }
-                "syncNow" => {
-                    self.sync_pass();
-                    self.push_prefs_to_settings();
-                }
-                "import" => self.import_start(&v),
-                "importFile" => {
-                    let kind = v["kind"].as_str().unwrap_or("bookmarks").to_string();
-                    self.import_file(&kind, &v);
-                }
-                "profileNew" | "profileRename" | "profileDelete" => {
-                    let id = v["id"].as_str().unwrap_or("").to_string();
-                    let name = v["name"].as_str().unwrap_or("").to_string();
-                    match t {
-                        "profileNew" => self.profile_new(&name),
-                        "profileRename" => self.profile_rename(&id, &name),
-                        _ => self.profile_delete(&id),
-                    }
-                    self.push_prefs_to_settings();
-                }
-                "set" => {
-                    let key = v["key"].as_str().unwrap_or("");
-                    let lists_before = self.prefs.shield_lists.clone();
-                    if self.prefs.set(key, v["value"].clone()) {
-                        for gone in lists_before.iter().filter(|l| !self.prefs.shield_lists.contains(l)) {
-                            crate::shield::custom::forget(gone);
-                        }
-                        if key == "passwords.offer" {
-                            self.rescript();
-                        }
-                        if crate::sync::SETTINGS.contains(&key) {
-                            self.sync_soon();
-                        }
-                        if matches!(key, "shield" | "shield.custom" | "shield.myFilters" | "shield.lists") {
-                            self.filters_start(false);
-                        }
-                        self.prefs.save();
-                        // Hide the column: it folds now (and comes out when
-                        // turned off); back to the column, it rests that way.
-                        if key == "sidebar.hides" || key == "sidebar" {
-                            let folded = self.prefs.sidebar && self.prefs.sidebar_hides;
-                            if folded != self.folded {
-                                self.folded = folded;
-                                self.animate_next = key == "sidebar.hides";
-                                self.session_dirty = true;
-                            }
-                        }
-                        if key.starts_with("shield") {
-                            self.shield_changed();
-                        }
-                        if key == "look" {
-                            if let Some(ui) = &self.ui {
-                                let _ = ui.set_color_scheme(&self.prefs.look);
-                            }
-                            crate::window::set_dark(self.hwnd, &self.prefs.look);
-                            if let Some(s) = &self.settings {
-                                crate::window::set_dark(s.hwnd, &self.prefs.look);
-                            }
-                        }
-                        self.layout();
-                    }
-                    self.push_prefs_to_settings();
-                }
-                _ => {}
-            }
-            self.ui_dirty = true;
-            return;
+            return self.settings_message(&v);
         }
         // Everything below is the main UI's. A page whose tab or pop-up has
         // just closed still has messages in the queue: they are not its.
@@ -5672,7 +5769,7 @@ impl App {
     }
 
     pub fn push_prefs_to_settings(&self) {
-        if let Some(s) = &self.settings {
+        if self.settings_open() {
             let engines: Vec<Value> =
                 address::ENGINES.iter().map(|e| json!({"key": e.0, "name": e.1})).collect();
             // With several profiles, each space named after its profile too.
@@ -5682,7 +5779,7 @@ impl App {
             let profiles: Vec<Value> = self.profiles.iter().map(|p| json!({"id": p.id, "name": p.name, "personal": p.is_personal(), "current": p.id.eq_ignore_ascii_case(&self.profile)})).collect();
             let sync = json!({"others": self.sync_others, "last": self.sync_last, "problem": self.sync_problem});
             let update = json!({"version": crate::updater::version(), "status": crate::updater::status()});
-            s.post(&json!({"t": "prefs", "prefs": self.prefs, "engines": engines, "filters": self.filters, "spaces": spaces, "profiles": profiles, "sync": sync, "update": update}).to_string());
+            self.settings_post(&json!({"t": "prefs", "prefs": self.prefs, "engines": engines, "filters": self.filters, "spaces": spaces, "profiles": profiles, "sync": sync, "update": update}).to_string());
         }
     }
 

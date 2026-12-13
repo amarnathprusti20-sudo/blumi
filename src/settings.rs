@@ -128,6 +128,15 @@ impl SettingsWindow {
     }
 
     pub fn close(mut self) {
+        unsafe {
+            // Lull's window comes forward first: left to Windows, the window
+            // after Settings in the stack (often another app's) could.
+            if GetForegroundWindow() == self.hwnd {
+                if let Ok(owner) = GetWindow(self.hwnd, GW_OWNER) {
+                    let _ = SetForegroundWindow(owner);
+                }
+            }
+        }
         self.view = None;
         unsafe {
             let _ = DestroyWindow(self.hwnd);

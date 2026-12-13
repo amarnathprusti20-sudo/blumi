@@ -58,3 +58,7 @@ input[type=range] { width: 160px; flex: none; accent-color: var(--accent); }
 textarea#mine { display: block; box-sizing: border-box; width: 100%; height: 140px; margin-top: 8px; resize: vertical; font: 12px ui-monospace, Consolas, monospace; color: var(--ink); background: var(--ground); border: 1px solid var(--hairline); border-radius: 7px; padding: 6px 8px; }
 .title.url { overflow-wrap: anywhere; font-size: 12px; }
 .item .text { min-width: 0; flex: 1; }
+
+/* ---- In a tab: the page has no window of its own to drag or close ---- */
+html.tab #band { display: none; }
+html.tab main { padding-top: 28px; }

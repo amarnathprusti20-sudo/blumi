@@ -70,6 +70,9 @@ pub enum ViewEvent {
     /// A JSON message posted by the page (a web page's only from its top
     /// document, and only read for the blocker's hide rules).
     Message(String),
+    /// A message from Lull's own Settings page open in a tab: its top
+    /// document is lull://settings, as WebView2 itself reports it.
+    SettingsMessage(String),
     /// A new document started in the view's top frame.
     DocStart,
     /// The page's renderer went away (crash, killed).
@@ -232,6 +235,20 @@ fn win_err(e: webview2_com::Error) -> Error {
     }
 }
 
+/// Lull's Settings page in a tab: lull://settings, nothing else.
+pub fn is_settings_page(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let rest = lower.strip_prefix("lull://settings").unwrap_or("x");
+    rest.is_empty() || rest.starts_with(['/', '?', '#'])
+}
+
+impl View {
+    /// The address the view's top document is on, as WebView2 has it.
+    pub fn source(&self) -> String {
+        unsafe { take_string(|p| self.webview.Source(p)) }
+    }
+}
+
 fn take_string(get: impl FnOnce(*mut PWSTR) -> Result<()>) -> String {
     let mut s = PWSTR::null();
     if get(&mut s).is_ok() && !s.is_null() {
@@ -325,7 +342,7 @@ impl Engine {
                     &stream,
                     200,
                     &HSTRING::from("OK"),
-                    &HSTRING::from("Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store"),
+                    &HSTRING::from("Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'"),
                 ) {
                     let _ = req.args.SetResponse(&resp);
                 }
@@ -721,7 +738,12 @@ impl View {
                 &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
                     if let Some(args) = args {
                         let json = take_string(|p| args.WebMessageAsJson(p));
-                        s.event(id, ViewEvent::Message(json));
+                        let from = take_string(|p| args.Source(p));
+                        if is_settings_page(&from) {
+                            s.event(id, ViewEvent::SettingsMessage(json));
+                        } else {
+                            s.event(id, ViewEvent::Message(json));
+                        }
                     }
                     Ok(())
                 })),
