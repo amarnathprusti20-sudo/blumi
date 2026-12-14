@@ -69,6 +69,8 @@ struct FoldAnim {
     from_radius: f32,
     to_radius: f32,
     rows_top: bool,
+    /// The address row's height above the page (the card's hole is taller).
+    row: i32,
     start: Instant,
 }
 
@@ -3651,7 +3653,7 @@ impl App {
         // never shows a gap; the UI's frame covers whatever lies outside.
         let (bw, bh) = if animate { (from.w.max(card.w), from.h.max(card.h)) } else { (card.w, card.h) };
         if animate {
-            self.anim = Some(FoldAnim { from, to: card, from_radius, to_radius: radius, rows_top: row > 0, start: Instant::now() });
+            self.anim = Some(FoldAnim { from, to: card, from_radius, to_radius: radius, rows_top: row > 0, row, start: Instant::now() });
             self.page_layer.place(from.x as f32, from.y as f32, from.w as f32, from.h as f32, if row > 0 { 0.0 } else { from_radius }, from_radius);
             unsafe {
                 windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(self.hwnd), crate::window::TIMER_FOLD, 8, None);
@@ -3690,10 +3692,20 @@ impl App {
             if a.rows_top { 0.0 } else { r },
             r,
         );
+        if let Some(n) = &self.native {
+            let k = self.scale.max(0.01);
+            let hole = crate::ui::paint::R::new(mix(a.from.x, a.to.x) / k, (mix(a.from.y, a.to.y) - a.row as f32) / k, mix(a.from.w, a.to.w) / k, (mix(a.from.h, a.to.h) + a.row as f32) / k);
+            n.borrow_mut().fold_frame(hole, r / k, e, self.folded);
+            self.paint_native();
+        }
         self.comp.commit();
         if t >= 1.0 {
             self.anim = None;
+            if let Some(n) = &self.native {
+                n.borrow_mut().fold_done();
+            }
             self.layout();
+            self.paint_native();
             return false;
         }
         true
@@ -5864,6 +5876,7 @@ impl App {
                 self.slide_on = true;
                 self.slide_off_since = None;
                 self.post_ui(json!({"t": "slide", "on": true}));
+                self.paint_native();
             }
             return;
         }
@@ -5879,6 +5892,7 @@ impl App {
             self.slide_on = false;
             self.slide_off_since = None;
             self.post_ui(json!({"t": "slide", "on": false}));
+            self.paint_native();
         }
     }
 
@@ -5897,23 +5911,66 @@ impl App {
     }
 
     /// Draw the Rust interface again if anything changed.
-    fn paint_native(&mut self) {
+    pub fn paint_native(&mut self) {
         let Some(n) = &self.native else { return };
         if !n.borrow().dirty {
             return;
         }
         let regions = n.borrow_mut().paint(&self.comp, self.size, self.scale);
-        self.regions = Regions { edge: self.regions.edge, ..regions };
+        let moving = n.borrow().animating();
+        if let Some(r) = regions {
+            self.set_regions(&r);
+        }
+        // Still moving: the next frame comes from TIMER_FRAME.
+        if moving {
+            unsafe {
+                windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(self.hwnd), crate::window::TIMER_FRAME, crate::window::FRAME_TICK, None);
+            }
+        }
+    }
+
+    /// The next frame of the Rust interface's motion.
+    pub fn native_frame(&mut self) {
+        if let Some(n) = &self.native {
+            n.borrow_mut().dirty = true;
+        }
+        self.paint_native();
     }
 
     /// The pointer on the Rust interface: it acts as the UI page's messages did.
-    pub fn native_mouse(&mut self, m: crate::engine::Mouse, p: POINT) {
+    pub fn native_mouse(&mut self, m: crate::engine::Mouse, p: POINT, keys: u32) {
         let Some(n) = &self.native else { return };
-        let out = n.borrow_mut().mouse(m, p, self.scale);
+        let out = n.borrow_mut().mouse(m, p, self.scale, keys);
         for v in out {
             self.on_message(UI_ID, &v);
         }
         self.settle();
+    }
+
+    /// Debug builds: a message as if the interface had sent it (tests).
+    #[cfg(debug_assertions)]
+    pub fn test_message(&mut self, v: &Value) {
+        if v["t"] == "slide" {
+            // The folded sidebar's edge, as if the cursor had touched it.
+            self.slide_on = v["on"].as_bool().unwrap_or(false);
+            self.slide_off_since = None;
+            self.post_ui(v.clone());
+            self.paint_native();
+            return;
+        }
+        self.on_message(UI_ID, v);
+        self.settle();
+    }
+
+    /// The pointer's shape over `t`.
+    pub fn cursor_of(&self, t: Target) -> Option<windows::Win32::UI::WindowsAndMessaging::HCURSOR> {
+        if t == Target::Ui {
+            if let Some(n) = &self.native {
+                let id = n.borrow().cursor()?;
+                return unsafe { windows::Win32::UI::WindowsAndMessaging::LoadCursorW(None, id) }.ok();
+            }
+        }
+        self.view_of(t)?.cursor()
     }
 
     pub fn push_prefs_to_settings(&self) {

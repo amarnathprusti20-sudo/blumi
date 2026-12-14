@@ -110,6 +110,45 @@ pub fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+/// Values that ease to where they're told to be, by name: a door's hover
+/// fill, a folder's chevron, the grip's pill (CSS transitions).
+#[derive(Default)]
+pub struct Fx {
+    vals: std::collections::HashMap<String, (f32, f32, Tween)>,
+    /// Something is still moving: draw again next frame.
+    pub busy: std::cell::Cell<bool>,
+}
+
+impl Fx {
+    /// The value of `key` now, heading for `to` over `ms` (the first time,
+    /// it starts there).
+    pub fn get(&mut self, key: &str, to: f32, ms: u64, ease: Ease) -> f32 {
+        let now = Instant::now();
+        let v = match self.vals.get_mut(key) {
+            None => {
+                self.vals.insert(key.to_string(), (to, to, Tween::at(now, 0, ease)));
+                return to;
+            }
+            Some(v) => v,
+        };
+        if v.1 != to {
+            let cur = mix(v.0, v.1, v.2.value_at(now));
+            *v = (cur, to, Tween::new(ms, ease));
+        }
+        let t = v.2.value_at(now);
+        if t < 1.0 {
+            self.busy.set(true);
+        }
+        mix(v.0, v.1, t)
+    }
+
+    /// Forget values not asked for since `keep` was last called with true
+    /// (parts that went away).
+    pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.vals.retain(|k, _| keep(k));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

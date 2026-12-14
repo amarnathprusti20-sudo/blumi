@@ -61,6 +61,9 @@ pub const TIMER_SYNC: usize = 11;
 pub const TIMER_UPDATE: usize = 12;
 /// Where the cursor is, for the folded sidebar's edge (like the taskbar's).
 pub const TIMER_EDGE: usize = 13;
+/// The Rust interface's next frame while something in it moves.
+pub const TIMER_FRAME: usize = 14;
+pub const FRAME_TICK: u32 = 8;
 const EDGE_TICK: u32 = 30;
 /// Once a minute: put tabs left alone long enough to sleep.
 const TIMER_SLEEP: usize = 4;
@@ -131,6 +134,9 @@ pub fn claim_instance() -> bool {
 
 /// WM_COPYDATA's mark for links handed over by another blumi.exe.
 const BLUMI_LINKS: usize = 0x4C554C4C;
+/// WM_COPYDATA's mark for a test's message, in debug builds only.
+#[cfg(debug_assertions)]
+const BLUMI_TEST: usize = 0x54455354;
 
 /// blumi's icon, from blumi.exe's own resources (build.rs): the windows'
 /// title bars and the taskbar.
@@ -314,7 +320,7 @@ fn target_id(t: Target) -> u64 {
 fn send(app: &mut App, t: Target, m: Mouse, keys: u32, p: POINT) {
     // blumi's own interface, drawn in Rust: it takes the pointer itself.
     if t == Target::Ui && app.native.is_some() {
-        app.native_mouse(m, p);
+        app.native_mouse(m, p, keys);
         return;
     }
     if let Some(v) = app.view_of(t) {
@@ -416,7 +422,7 @@ fn mouse(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
                 }
             }
         }
-        if let Some(c) = app.view_of(target).and_then(|v| v.cursor()) {
+        if let Some(c) = app.cursor_of(target) {
             unsafe {
                 SetCursor(Some(c));
             }
@@ -577,7 +583,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     let a = a.try_borrow().ok()?;
                     let app = a.as_ref()?;
                     let t = if hover == UI_ID { Target::Ui } else { Target::Page(hover) };
-                    app.view_of(t)?.cursor()
+                    app.cursor_of(t)
                 });
                 SetCursor(Some(c.unwrap_or_else(|| LoadCursorW(None, IDC_ARROW).unwrap_or_default())));
                 LRESULT(1)
@@ -640,6 +646,9 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                         });
                         SetTimer(Some(hwnd), TIMER_SLEEP, SLEEP_TICK, None);
                     }
+                    TIMER_FRAME => {
+                        with_app(|app| app.native_frame());
+                    }
                     TIMER_EDGE => {
                         with_app(|app| app.edge_tick());
                         SetTimer(Some(hwnd), TIMER_EDGE, EDGE_TICK, None);
@@ -691,6 +700,15 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                         app.open_external(&links);
                         app.settle();
                     });
+                }
+                // Debug builds: a test tells blumi what the interface would
+                // have sent (Ctrl+S and the like, without the keyboard).
+                #[cfg(debug_assertions)]
+                if data.dwData == BLUMI_TEST && !data.lpData.is_null() {
+                    let bytes = std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize);
+                    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes) {
+                        with_app(|app| app.test_message(&v));
+                    }
                 }
                 LRESULT(1)
             }
