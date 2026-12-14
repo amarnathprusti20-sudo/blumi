@@ -9,6 +9,8 @@
 
 pub mod anim;
 pub mod frame;
+pub mod edit;
+pub mod field;
 pub mod gfx;
 pub mod images;
 pub mod paint;
@@ -87,6 +89,16 @@ pub enum Part {
     Grip,
     /// The address line, shown.
     Line,
+    /// A text box: a field or the rename box.
+    Edit(field::Which),
+    /// A row of a suggestion list.
+    Sugg(usize),
+    /// The dimmed page under the floating field.
+    Cover,
+    /// A field's box or list, outside the text and the rows.
+    FieldBox,
+    /// The blank tab's page.
+    BlankPage,
 }
 
 /// A tab pressed: a click, or a drag once it moves 4 pixels.
@@ -134,6 +146,25 @@ pub struct Native {
     size: (f32, f32),
     /// Something changed since it was last drawn.
     pub dirty: bool,
+    /// The window, for RichEdit.
+    hwnd: windows::Win32::Foundation::HWND,
+    /// The blank tab's field, the other field (ui.field), a rename.
+    blank: Option<field::Field>,
+    field: Option<field::Field>,
+    rename: Option<field::Rename>,
+    /// The text box with the keyboard, and whether the window has it.
+    focus: Option<field::Which>,
+    win_focus: bool,
+    /// The blank tab whose field wants the keyboard once it is there.
+    blank_wanted: Option<u64>,
+    /// ui.seq: numbers the suggestion questions.
+    seq: u64,
+    /// A box that has the pointer while its button is down.
+    edit_drag: Option<field::Which>,
+    /// The caret's blinking starts again from here.
+    caret_epoch: Instant,
+    /// What the interface said, for blumi to act on (the page's posts).
+    pub outbox: Vec<Value>,
 }
 
 /// A state value by key, as `P(k)` in app.js reads a setting.
@@ -158,7 +189,7 @@ fn css(r: &R) -> Value {
 }
 
 impl Native {
-    pub fn new(comp: &Compositor, layer: &Layer) -> windows::core::Result<Self> {
+    pub fn new(comp: &Compositor, layer: &Layer, hwnd: windows::Win32::Foundation::HWND) -> windows::core::Result<Self> {
         Ok(Native {
             gfx: gfx::Gfx::new(comp, layer)?,
             text: text::Text::new()?,
@@ -184,6 +215,17 @@ impl Native {
             slide_from: None,
             size: (0.0, 0.0),
             dirty: true,
+            hwnd,
+            blank: None,
+            field: None,
+            rename: None,
+            focus: None,
+            win_focus: unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() } == hwnd,
+            blank_wanted: None,
+            seq: 0,
+            edit_drag: None,
+            caret_epoch: Instant::now(),
+            outbox: Vec::new(),
         })
     }
 
@@ -231,7 +273,27 @@ impl Native {
                     self.slide_tw = None;
                 }
                 self.text.set_font(pref(&self.s, "font").as_str().unwrap_or(""));
+                self.sync_blank();
+                // The tab being renamed is gone.
+                if self.rename.as_ref().is_some_and(|r| !now.contains(&r.id)) {
+                    self.rename = None;
+                    if self.focus == Some(field::Which::Rename) {
+                        self.focus = None;
+                    }
+                }
                 self.dirty = true;
+            }
+            "field" => {
+                self.open_field(m["mode"].as_str().unwrap_or(""), m["tab"].as_u64());
+                self.dirty = true;
+            }
+            "suggest" => self.got_suggest(m),
+            "closeField" => self.close_field(true, false),
+            // Debug builds: Rename… from the tab's menu (piece 4) for tests.
+            "debugRename" if cfg!(debug_assertions) => {
+                if let Some(id) = m["id"].as_u64() {
+                    self.start_rename(id);
+                }
             }
             "slide" => {
                 let away = self.away();
@@ -282,7 +344,10 @@ impl Native {
 
     /// The pointer's shape over the interface, if not the arrow.
     pub fn cursor(&self) -> Option<windows::core::PCWSTR> {
-        use windows::Win32::UI::WindowsAndMessaging::IDC_SIZEWE;
+        use windows::Win32::UI::WindowsAndMessaging::{IDC_IBEAM, IDC_SIZEWE};
+        if self.edit_drag.is_some() || matches!(self.hover, Some(Part::Edit(_))) {
+            return Some(IDC_IBEAM);
+        }
         (self.grip.is_some() || self.hover == Some(Part::Grip)).then_some(IDC_SIZEWE)
     }
 
@@ -358,10 +423,12 @@ impl Native {
         let text = &self.text;
         let (hover, pressed) = (self.hover.clone(), self.pressed.clone());
         let (fx, images) = (&self.fx, &self.images);
+        let caret = self.caret_on();
+        let typing = field::Typing { blank: self.blank.as_ref(), field: self.field.as_ref(), rename: self.rename.as_ref(), focus: self.focus.filter(|_| self.win_focus), caret };
         let _ = self.gfx.draw(comp, w as u32, h as u32, |ctx: &ID2D1DeviceContext| {
             images.borrow_mut().use_device(ctx);
             let mut p = Painter::new(ctx, text, scale, theme.dark);
-            let f = Frame { s, t: &theme, hover: hover.as_ref(), pressed: pressed.as_ref(), fx, images, view: &view, w: vw, h: vh };
+            let f = Frame { s, t: &theme, hover: hover.as_ref(), pressed: pressed.as_ref(), fx, images, view: &view, typing, w: vw, h: vh };
             f.paint(&mut p, &mut out);
             hits = std::mem::take(&mut p.hits);
         });
@@ -390,11 +457,18 @@ impl Native {
         let o = &self.out;
         let list = |v: &[R]| v.iter().map(css).collect::<Vec<_>>();
         let mut capture = Vec::new();
+        if let Some(p) = &o.pop {
+            capture.push(css(p));
+        }
         if self.slide {
             if let Some(p) = &o.panel {
                 capture.push(css(p));
             }
         }
+        // A field over the page or in a row, or a rename: the interface has
+        // the whole window till it goes.
+        let typing = self.field.is_some() || self.rename.is_some();
+        let hold = self.field.as_ref().is_some_and(|f| f.kind != field::Kind::Float) || self.rename.is_some();
         let mut v = json!({
             "t": "regions",
             "drag": list(&o.drag),
@@ -403,13 +477,13 @@ impl Native {
             "min": o.min.as_ref().map(css),
             "max": o.max.as_ref().map(css),
             "close": o.close.as_ref().map(css),
-            "full": false,
+            "full": typing,
         });
         if on(&self.s["folded"]) && !on(&self.s["fullscreen"]) {
             let side = if self.sidebar() { if pref(&self.s, "sidebar.position").as_str() == Some("right") { "right" } else { "left" } } else { "top" };
             let w = if self.sidebar() && on(pref(&self.s, "layout.cards")) { 8 } else { 6 };
             let panel = if self.slide { o.panel.as_ref().map(css) } else { None };
-            v["edge"] = json!({"side": side, "w": w, "panel": panel, "hold": false});
+            v["edge"] = json!({"side": side, "w": w, "panel": panel, "hold": hold});
         }
         if on(&self.s["fullscreen"]) {
             return json!({"t": "regions", "drag": [], "nodrag": [], "capture": [], "min": null, "max": null, "close": null, "full": false});
@@ -429,6 +503,34 @@ impl Native {
         let at = if matches!(m, Mouse::Leave) { None } else { self.part_at(x, y) };
         let vertical = self.sidebar();
         let mut out = Vec::new();
+        // The text boxes first: they take presses in them, and lose the
+        // keyboard to presses elsewhere.
+        if self.edit_mouse(m, p, at.as_ref(), keys) {
+            if at != self.hover {
+                self.hover = at;
+            }
+            self.dirty = true;
+            return std::mem::take(&mut self.outbox);
+        }
+        if let (Mouse::Down(Button::Left) | Mouse::Double(Button::Left), Some(part)) = (m, &at) {
+            match part {
+                Part::Sugg(i) => {
+                    self.sugg_down(*i, keys);
+                    self.dirty = true;
+                    return std::mem::take(&mut self.outbox);
+                }
+                Part::Cover => {
+                    self.close_field(true, false);
+                    return std::mem::take(&mut self.outbox);
+                }
+                Part::Line if !self.field.as_ref().is_some_and(|f| f.kind == field::Kind::Line) => {
+                    self.start_line_edit();
+                    self.dirty = true;
+                    return std::mem::take(&mut self.outbox);
+                }
+                _ => {}
+            }
+        }
         match m {
             Mouse::Move => {
                 if let Some(press) = &mut self.press {
@@ -450,7 +552,10 @@ impl Native {
             }
             Mouse::Down(Button::Left) | Mouse::Double(Button::Left) => {
                 self.pressed = at.clone();
+                // A row holding a box doesn't press (tabDown).
+                let boxed = |id: u64| self.rename.as_ref().is_some_and(|r| r.id == id) || self.field.as_ref().is_some_and(|f| f.kind == field::Kind::Inline && f.tab == id);
                 match &at {
+                    Some(Part::Tab(id)) if boxed(*id) => {}
                     Some(Part::Tab(id)) => {
                         let was_live = self.s["active"].as_u64() == Some(*id);
                         self.press = Some(Press { id: *id, start: if vertical { y } else { x }, was_live, moved: false, d: 0.0 });
@@ -482,7 +587,8 @@ impl Native {
                     if press.moved {
                         out.extend(self.drop(press.id, if vertical { y } else { x }));
                     } else if press.was_live {
-                        // The live tab: edit its address (Milestone 8, piece 3).
+                        // The live tab: edit its address.
+                        self.start_tab_edit(press.id);
                     }
                 } else if let Some(pressed) = pressed {
                     if at.as_ref() == Some(&pressed) {
@@ -524,6 +630,7 @@ impl Native {
         if matches!(m, Mouse::Down(_) | Mouse::Up(_) | Mouse::Double(_)) {
             self.dirty = true;
         }
+        out.append(&mut self.outbox);
         out
     }
 

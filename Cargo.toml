@@ -19,6 +19,9 @@ serde_json = "1.0.157"
 webview2-com = "0.39.1"
 # Already built as part of `windows`; named here for Direct2D's points and matrices.
 windows-numerics = "0.3.1"
+# Also built as part of `windows`; named for its `interface` and `implement`
+# macros (RichEdit's host, in src/ui/edit.rs).
+windows-core = "0.62.2"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dependencies.windows]
@@ -53,6 +56,7 @@ features = [
     "Win32_UI_Controls",
     "Win32_UI_Controls_RichEdit",
     "Win32_UI_HiDpi",
+    "Win32_UI_Input_Ime",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",

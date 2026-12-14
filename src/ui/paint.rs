@@ -20,6 +20,7 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::core::Interface;
 
 use super::{
+    edit::{Edit, Look},
     text::{Style, Text},
     theme::Rgba,
 };
@@ -254,6 +255,32 @@ impl<'a, K: Clone> Painter<'a, K> {
 
     pub fn pop_layer(&self) {
         unsafe { self.ctx.PopLayer() };
+    }
+
+    /// A text box (RichEdit) in `r`: its one line centred, `size` CSS px,
+    /// cut off at `r`'s edges; the caret too when `caret`. `ground` is what
+    /// it sits on (RichEdit's colours are opaque).
+    pub fn edit(&self, e: &Edit, r: R, size: f32, ink: Rgba, sel: Rgba, ground: Rgba, caret: bool) {
+        let d = self.px(r);
+        let family = self.text.ui_family();
+        let px = size * self.scale;
+        let line = self.text.line_px(&family, px).ceil();
+        let top = ((d.top + d.bottom) / 2.0 - line / 2.0).round();
+        let over = |c: Rgba| {
+            let k = |a: f32, b: f32| ((a * c.3 + b * (1.0 - c.3)).clamp(0.0, 1.0) * 255.0).round() as u8;
+            [k(c.0, ground.0), k(c.1, ground.1), k(c.2, ground.2)]
+        };
+        e.set_look(&Look { family, px, weight: 400, ink: over(ink), sel: over(sel), ground: over(ground) });
+        e.place(windows::Win32::Foundation::RECT { left: d.left.round() as i32, top: top as i32, right: d.right.round() as i32, bottom: (top + line) as i32 });
+        unsafe { self.ctx.PushAxisAlignedClip(&d, windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED) };
+        let rt: &ID2D1RenderTarget = self.ctx;
+        if let Some(c) = e.draw(rt, caret) {
+            if let Some(b) = self.brush(ink) {
+                let cr = D2D_RECT_F { left: c.left as f32, top: c.top as f32, right: c.right as f32, bottom: c.bottom as f32 };
+                unsafe { self.ctx.FillRectangle(&cr, &b) };
+            }
+        }
+        unsafe { self.ctx.PopAxisAlignedClip() };
     }
 
     /// Drawing from here to `pop_clip` stays inside `r` (CSS `overflow: hidden`).

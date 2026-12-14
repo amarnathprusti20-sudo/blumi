@@ -64,6 +64,8 @@ pub const TIMER_EDGE: usize = 13;
 /// The Rust interface's next frame while something in it moves.
 pub const TIMER_FRAME: usize = 14;
 pub const FRAME_TICK: u32 = 8;
+/// The Rust interface's caret blinks.
+pub const TIMER_CARET: usize = 15;
 const EDGE_TICK: u32 = 30;
 /// Once a minute: put tabs left alone long enough to sleep.
 const TIMER_SLEEP: usize = 4;
@@ -620,9 +622,32 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 }
                 LRESULT(0)
             }
+            // The keyboard comes to or leaves the window itself: the Rust
+            // interface's text boxes.
+            WM_SETFOCUS | WM_KILLFOCUS => {
+                with_app(|app| {
+                    app.native_window_focus(msg == WM_SETFOCUS);
+                    app.settle();
+                });
+                LRESULT(0)
+            }
+            // Keys, characters and the IME, for the Rust interface.
+            WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP | WM_CHAR | WM_SYSCHAR | WM_IME_STARTCOMPOSITION | WM_IME_ENDCOMPOSITION
+            | WM_IME_COMPOSITION | WM_IME_SETCONTEXT | WM_IME_NOTIFY | WM_IME_CONTROL | WM_IME_COMPOSITIONFULL | WM_IME_SELECT
+            | WM_IME_CHAR | WM_IME_REQUEST | WM_IME_KEYDOWN | WM_IME_KEYUP | WM_INPUTLANGCHANGE => {
+                match with_app(|app| app.native_key(msg, wparam, lparam)).flatten() {
+                    Some(r) => r,
+                    None => DefWindowProcW(hwnd, msg, wparam, lparam),
+                }
+            }
             WM_SETTINGCHANGE => {
                 with_app(|app| set_dark(hwnd, &app.prefs.look));
                 DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            WM_TIMER if (crate::ui::edit::TIMER_BASE..crate::ui::edit::TIMER_BASE + 0x100).contains(&wparam.0) => {
+                // RichEdit's own, which keep coming till it kills them.
+                with_app(|app| app.native_edit_timer(wparam.0 - crate::ui::edit::TIMER_BASE));
+                LRESULT(0)
             }
             WM_TIMER => {
                 let _ = KillTimer(Some(hwnd), wparam.0);
@@ -646,7 +671,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                         });
                         SetTimer(Some(hwnd), TIMER_SLEEP, SLEEP_TICK, None);
                     }
-                    TIMER_FRAME => {
+                    TIMER_FRAME | TIMER_CARET => {
                         with_app(|app| app.native_frame());
                     }
                     TIMER_EDGE => {

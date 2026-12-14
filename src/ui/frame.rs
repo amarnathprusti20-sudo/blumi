@@ -10,6 +10,8 @@ use serde_json::Value;
 use super::{
     Part, active, glyph,
     anim::{Ease, Fx},
+    edit::Edit,
+    field::{Field, Kind, Rename, Row, Typing, Which},
     images::Images,
     num, on, pref,
     paint::{Painter, R},
@@ -69,6 +71,9 @@ pub struct Out {
     pub tabs: Option<(R, f32)>,
     /// The column or strip where it rests.
     pub panel: Option<R>,
+    /// The list under an inline or line field (#pop), and what it hangs from.
+    pub pop: Option<R>,
+    pub anchor: Option<R>,
     /// A loading ring is turning.
     pub spinning: bool,
 }
@@ -82,6 +87,7 @@ pub struct Frame<'a> {
     pub fx: &'a RefCell<Fx>,
     pub images: &'a RefCell<Images>,
     pub view: &'a View,
+    pub typing: Typing<'a>,
     /// The window in CSS pixels.
     pub w: f32,
     pub h: f32,
@@ -159,11 +165,14 @@ impl<'a> Frame<'a> {
         let (hole, radius) = self.view.hole.unwrap_or((rect_of(&self.s["hole"]), if cards && !e2e { 10.0 } else { 0.0 }));
         p.clear_round(hole, radius);
         self.page_row(p, out);
+        self.blank_page(p, out);
         if self.sidebar() {
             self.column(p, out, frame);
         } else {
             self.strip(p, out, frame);
         }
+        self.float(p, out);
+        self.pop(p, out);
     }
 
     // ---- doors
@@ -585,6 +594,25 @@ impl<'a> Frame<'a> {
         let contrast = on(self.p("tabs.highContrast"));
         let (ink, op) = if hot && !live { (t.ink, 0.7) } else if live || contrast { (t.ink, 1.0) } else { (t.muted_ink, 1.0) };
         let style = Style::ui(t.title);
+        // The label gives way to a box: the address being edited, or a rename.
+        if let Some(f) = self.typing.field.filter(|f| f.kind == Kind::Inline && f.tab == id) {
+            self.inline_edit(p, out, f, r, label);
+        } else if let Some(rn) = self.typing.rename.filter(|rn| rn.id == id) {
+            self.rename_box(p, rn, label);
+        } else {
+            self.label(p, tab, r, label, &style, hot, live, alpha, ink, op);
+        }
+        if private {
+            p.text("\u{ED1A}", &Style::glyph(11.0), R::new(lr + gap + 4.0 - gap, r.y, shy_w, r.h), t.muted);
+        }
+        self.slot(p, out, tab, r, hot, dragging);
+    }
+
+    /// A tab's label: the title, or the address at rest on the live tab.
+    #[allow(clippy::too_many_arguments)]
+    fn label(&self, p: &mut Painter<Part>, tab: &Value, r: R, label: R, style: &Style, hot: bool, live: bool, alpha: f32, ink: Rgba, op: f32) {
+        let t = self.t;
+        let style = *style;
         if hot {
             p.push_layer(1.0, Some((label, 0.0)), Some((30.0, 14.0)));
         }
@@ -611,10 +639,12 @@ impl<'a> Frame<'a> {
         if hot {
             p.pop_layer();
         }
-        if private {
-            p.text("\u{ED1A}", &Style::glyph(11.0), R::new(lr + gap + 4.0 - gap, r.y, shy_w, r.h), t.muted);
-        }
-        // The slot: a close button on hover, the loading ring otherwise.
+    }
+
+    /// A tab's slot: a close button on hover, the loading ring otherwise.
+    fn slot(&self, p: &mut Painter<Part>, out: &mut Out, tab: &Value, r: R, hot: bool, dragging: bool) {
+        let t = self.t;
+        let id = tab["id"].as_u64().unwrap_or(0);
         let slot = R::new(r.right() - 7.0 - 15.0, r.y, 15.0, r.h);
         let ball = R::new(slot.x, r.y + (r.h - 15.0) / 2.0, 15.0, 15.0);
         if hot && !dragging {
@@ -821,10 +851,16 @@ impl<'a> Frame<'a> {
         p.pop_clip();
     }
 
-    // ---- the address line, shown (static here; typing is piece 3)
+    // ---- the address line
 
     fn line(&self, p: &mut Painter<Part>, out: &mut Out, r: R) {
         let t = self.t;
+        out.nodrag.push(r.moved(p.dx, p.dy));
+        if let Some(f) = self.typing.field.filter(|f| f.kind == Kind::Line) {
+            p.hit(r, Part::Line);
+            self.line_edit(p, out, f, r);
+            return;
+        }
         p.round(r, 9.0, t.hover);
         let inner = R::new(r.x + 10.0, r.y, (r.w - 20.0).max(0.0), r.h);
         let style = Style::ui(t.title);
@@ -855,7 +891,6 @@ impl<'a> Frame<'a> {
             }
         }
         p.hit(r, Part::Line);
-        out.nodrag.push(r.moved(p.dx, p.dy));
     }
 
     /// The row above the page for the address (#row), when it goes there.
@@ -1004,4 +1039,214 @@ impl<'a> Frame<'a> {
 
 fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
     space::mix_srgb(b, a, t)
+}
+
+// ---- typing (Milestone 8, piece 3): the fields, their lists, renaming
+
+/// How far an element that pops in (app.css `pop-in`, `fade-in`: 120 ms,
+/// ease-out) has come since `born`; 1 when Windows' animations are off.
+fn pop_in(fx: &RefCell<Fx>, born: std::time::Instant) -> f32 {
+    if !super::anim::motion_on() {
+        return 1.0;
+    }
+    let k = (born.elapsed().as_secs_f32() / 0.12).min(1.0);
+    if k < 1.0 {
+        fx.borrow().busy.set(true);
+    }
+    Ease::EASE_OUT.at(k)
+}
+
+impl<'a> Frame<'a> {
+    /// A text box: its placeholder while empty, the text, the caret.
+    fn edit_box(&self, p: &mut Painter<Part>, e: &Edit, which: Which, r: R, size: f32, placeholder: &str, holder: Rgba, ground: Rgba) {
+        let t = self.t;
+        if e.text16().is_empty() && !placeholder.is_empty() {
+            p.text(placeholder, &Style::ui(size), r, holder);
+        }
+        let caret = self.typing.focus == Some(which) && self.typing.caret;
+        p.edit(e, r, size, t.ink, t.sel, ground, caret);
+        p.hit(r, Part::Edit(which));
+    }
+
+    fn holder(&self) -> Rgba {
+        self.t.ink.alpha(0.3)
+    }
+
+    /// A line of `size` px text: the page's `line-height: 1.2` (body's,
+    /// which `font: inherit` gives inputs too).
+    fn line_h(&self, _p: &Painter<Part>, size: f32) -> f32 {
+        1.2 * size
+    }
+
+    /// The blank tab's page (#blank): the ground, and the field in the middle.
+    pub(super) fn blank_page(&self, p: &mut Painter<Part>, out: &mut Out) {
+        let Some(f) = self.typing.blank else { return };
+        let t = self.t;
+        let card = rect_of(&self.s["card"]);
+        let hole = rect_of(&self.s["hole"]);
+        let page = self.s["split"]["pages"].as_array().and_then(|ps| ps.iter().find(|x| x["id"] == self.s["active"])).map(rect_of);
+        let r = page.unwrap_or(card);
+        let cards = self.sidebar() && on(self.p("layout.cards"));
+        if cards {
+            // Rounded below only when the address row sits above it.
+            let clip = if card.y > hole.y { R::new(r.x, r.y - 10.0, r.w, r.h + 10.0) } else { r };
+            p.push_layer(1.0, Some((clip, 10.0)), None);
+            p.fill(r, t.ground);
+            p.pop_layer();
+        } else {
+            p.fill(r, t.ground);
+        }
+        p.hit(r, Part::BlankPage);
+        self.field_centre(p, out, f, Which::Blank, r.x, r.w, r.y + r.h / 2.0 - 85.0);
+    }
+
+    /// The field and its list, centred across `x`..`x + w` from `top`
+    /// (`.center` of #blank and #float).
+    fn field_centre(&self, p: &mut Painter<Part>, _out: &mut Out, f: &Field, which: Which, x: f32, w: f32, top: f32) {
+        let t = self.t;
+        let fw = 560f32.min(w - 40.0).max(0.0);
+        let fx = x + (w - fw) / 2.0;
+        let line = self.line_h(p, 15.5);
+        let b = R::new(fx, top, fw, line + 28.0 + 2.0);
+        p.shadow(b, 14.0, 8.0, 24.0, 0.06);
+        p.round(b, 14.0, t.ground);
+        p.outline(b, 14.0, t.hairline, 1.0);
+        p.hit(b, Part::FieldBox);
+        let inner = R::new(b.x + 23.0, b.y + 15.0, (b.w - 46.0).max(0.0), line);
+        self.edit_box(p, &f.edit, which, inner, 15.5, f.placeholder, self.holder(), t.ground);
+        self.sugg(p, f, fx, b.bottom() + 8.0, fw);
+    }
+
+    /// The suggestion list (.sugg) at `x`, `y`, `w` wide; its box, if any.
+    fn sugg(&self, p: &mut Painter<Part>, f: &Field, x: f32, y: f32, w: f32) -> Option<R> {
+        let t = self.t;
+        let rows = f.rows();
+        let note = f.note();
+        if rows.is_empty() && note.is_none() {
+            return None;
+        }
+        let item_h = self.line_h(p, 13.0).max(14.0) + 18.0;
+        let note_h = if note.is_some() { self.line_h(p, 12.5) + 18.0 } else { 0.0 };
+        let r = R::new(x, y, w, 2.0 + 12.0 + item_h * rows.len() as f32 + note_h);
+        p.shadow(r, 14.0, 8.0, 24.0, 0.08);
+        p.round(r, 14.0, t.ground);
+        p.outline(r, 14.0, t.hairline, 1.0);
+        p.hit(r, Part::FieldBox);
+        let mut iy = r.y + 7.0;
+        for (i, row) in rows.iter().enumerate() {
+            let ir = R::new(r.x + 7.0, iy, (r.w - 14.0).max(0.0), item_h);
+            iy += item_h;
+            let part = Part::Sugg(i);
+            let fill = if i as i32 == f.pick { t.wash } else { Rgba(t.hover.0, t.hover.1, t.hover.2, t.hover.3 * self.fade(&format!("sugg:{i}"), if self.hot(&part) { 1.0 } else { 0.0 }, 120)) };
+            p.round(ir, 9.0, fill);
+            p.hit(ir, part);
+            let mut cx = ir.x + 12.0;
+            let room = |cx: f32| (ir.right() - 12.0 - cx).max(0.0);
+            let (title, key): (&str, String) = match row {
+                Row::Search { title } | Row::Fallback { title, .. } => {
+                    p.text(&glyph::SEARCH.to_string(), &Style::glyph(11.0).align(Align::Center), R::new(cx, ir.y, 14.0, ir.h), t.muted);
+                    let u = if matches!(row, Row::Search { .. }) { format!("— Search with {}", f.engine) } else { String::new() };
+                    (title, u)
+                }
+                Row::Tab { title, key, icon, letter, .. } => {
+                    let mark = serde_json::json!({"icon": icon, "letter": letter});
+                    self.mark(p, &mark, R::new(cx, ir.y + (ir.h - 14.0) / 2.0, 14.0, 14.0), 1.0);
+                    (title, key.clone())
+                }
+                Row::Url { title, key, .. } => {
+                    let l = key.trim_start_matches("www.").chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
+                    let mark = serde_json::json!({"icon": "", "letter": l});
+                    self.mark(p, &mark, R::new(cx, ir.y + (ir.h - 14.0) / 2.0, 14.0, 14.0), 1.0);
+                    (title, key.clone())
+                }
+            };
+            cx += 14.0 + 10.0;
+            // The title as wide as it is, giving way; the address the rest.
+            let ts = Style::ui(13.0);
+            let left = room(cx);
+            let gap = if key.is_empty() { 0.0 } else { 10.0 };
+            let tw = p.width(title, &ts).min((left - gap).max(0.0));
+            p.text(title, &ts, R::new(cx, ir.y, tw, ir.h), t.ink);
+            if !key.is_empty() {
+                let ux = cx + tw + gap;
+                p.text(&key, &Style::ui(12.0), R::new(ux, ir.y, room(ux), ir.h), t.muted);
+            }
+        }
+        if let Some(n) = note {
+            p.text(n, &Style::ui(12.5), R::new(r.x + 1.0 + 12.0, iy, (r.w - 26.0).max(0.0), note_h), t.muted);
+        }
+        Some(r)
+    }
+
+    /// Ctrl+L or Ctrl+K over a page (#float): the page dims, the field
+    /// in the middle of it.
+    pub(super) fn float(&self, p: &mut Painter<Part>, out: &mut Out) {
+        let Some(f) = self.typing.field.filter(|f| f.kind == Kind::Float) else { return };
+        let t = self.t;
+        let card = rect_of(&self.s["card"]);
+        let k = pop_in(self.fx, f.born);
+        p.fill(card, t.ground.alpha(0.74 * k));
+        p.hit(card, Part::Cover);
+        let top = card.y + card.h / 2.0 - 85.0;
+        // The .center box, from 97% at its middle.
+        let line = self.line_h(p, 15.5);
+        let rows = f.rows().len() as f32 + if f.note().is_some() { 1.0 } else { 0.0 };
+        let h = line + 30.0 + if rows > 0.0 { 8.0 + 14.0 + rows * (self.line_h(p, 13.0) + 18.0) } else { 0.0 };
+        let s = 0.97 + 0.03 * k;
+        let c = p.centre(R::new(card.x, top, card.w, h));
+        p.push_layer(k, None, None);
+        p.transformed(windows_numerics::Matrix3x2::scale_around(s, s, c), |p| self.field_centre(p, out, f, Which::Field, card.x, card.w, top));
+        p.pop_layer();
+    }
+
+    /// The list under an inline or line field (#pop), over everything.
+    pub(super) fn pop(&self, p: &mut Painter<Part>, out: &mut Out) {
+        let Some(f) = self.typing.field.filter(|f| matches!(f.kind, Kind::Inline | Kind::Line)) else { return };
+        let Some(a) = out.anchor else { return };
+        if f.rows().is_empty() && f.note().is_none() {
+            // The site card stands here before anything is typed: piece 4.
+            return;
+        }
+        let w = a.w.max(360.0);
+        let x = a.x.min(self.w - w - 8.0);
+        let y = a.bottom() + 6.0;
+        let k = pop_in(self.fx, f.pop_born);
+        let origin = windows_numerics::Vector2 { X: x * p.scale, Y: y * p.scale };
+        let s = 0.97 + 0.03 * k;
+        p.push_layer(k, None, None);
+        let mut drawn = None;
+        p.transformed(windows_numerics::Matrix3x2::scale_around(s, s, origin), |p| drawn = self.sugg(p, f, x, y, w));
+        p.pop_layer();
+        out.pop = drawn;
+    }
+
+    /// The live tab's row editing its address (`.tab input.edit`), in `label`.
+    fn inline_edit(&self, p: &mut Painter<Part>, out: &mut Out, f: &Field, row: R, label: R) {
+        out.anchor = Some(row.moved(p.dx, p.dy));
+        self.edit_box(p, &f.edit, Which::Field, label, self.t.title, f.placeholder, self.holder(), self.t.frame);
+    }
+
+    /// A tab being renamed (`.tab .rename`) in place of its label.
+    fn rename_box(&self, p: &mut Painter<Part>, r: &Rename, label: R) {
+        let t = self.t;
+        let line = self.line_h(p, t.title);
+        let h = line + 4.0 + 2.0;
+        let b = R::new(label.x, label.y + (label.h - h) / 2.0, label.w, h);
+        p.round(b, 6.0, t.ground);
+        p.outline(b, 6.0, t.hairline, 1.0);
+        let inner = R::new(b.x + 7.0, b.y + 3.0, (b.w - 14.0).max(0.0), line);
+        // Chromium's own placeholder grey (the page didn't style this one).
+        let holder = if t.dark { Rgba::hex(0xA9A9A9) } else { Rgba::hex(0x757575) };
+        self.edit_box(p, &r.edit, Which::Rename, inner, t.title, &r.placeholder, holder, t.ground);
+    }
+
+    /// The address line as a field (`.line:focus-within`).
+    fn line_edit(&self, p: &mut Painter<Part>, out: &mut Out, f: &Field, r: R) {
+        let t = self.t;
+        p.round(r, 9.0, t.ground);
+        p.outline(r.inset(-1.0), 10.0, t.hairline, 1.0);
+        out.anchor = Some(r.moved(p.dx, p.dy));
+        let inner = R::new(r.x + 10.0, r.y, (r.w - 20.0).max(0.0), r.h);
+        self.edit_box(p, &f.edit, Which::Field, inner, t.title, f.placeholder, self.holder(), t.ground);
+    }
 }

@@ -183,6 +183,13 @@ impl Text {
         self
     }
 
+    /// One line's height for `family` at `px`: its ascent and descent, as
+    /// RichEdit lays a line out.
+    pub fn line_px(&self, family: &str, px: f32) -> f32 {
+        let (_, a, d) = self.face_info(family);
+        if a > 0.0 { (a + d) * px } else { 1.33 * px }
+    }
+
     /// What blumi needs to know of `family`: whether it is a variable font
     /// (it has a weight axis to set), and its ascent and descent (in ems).
     fn face_info(&self, family: &str) -> (bool, f32, f32) {

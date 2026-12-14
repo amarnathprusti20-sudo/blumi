@@ -660,7 +660,7 @@ impl App {
         // Milestone 8 in progress: debug builds draw the interface in Rust
         // with BLUMI_NATIVE, in place of the UI page.
         if cfg!(debug_assertions) && std::env::var_os("BLUMI_NATIVE").is_some() {
-            app.native = Some(std::cell::RefCell::new(crate::ui::Native::new(&app.comp, &app.ui_layer)?));
+            app.native = Some(std::cell::RefCell::new(crate::ui::Native::new(&app.comp, &app.ui_layer, hwnd)?));
             app.ui_ready = true;
         }
         let visual = app.comp.child(&app.ui_layer)?;
@@ -3507,6 +3507,13 @@ impl App {
 
     fn open_field(&mut self, mode: &str) {
         self.field_open = mode == "page" || mode == "tabs";
+        if self.native.is_some() {
+            // The interface drawn in Rust takes the keyboard in the window itself.
+            self.native_take_keys();
+            self.focus = Target::Ui;
+            self.post_ui(json!({"t": "field", "mode": mode, "tab": self.active}));
+            return;
+        }
         if let Some(ui) = &self.ui {
             let _ = ui.focus();
             self.focus = Target::Ui;
@@ -3518,7 +3525,65 @@ impl App {
         if let Some(v) = self.active_view() {
             let _ = v.focus();
             self.focus = Target::Page(self.active);
+            self.native_window_focus(false);
         }
+    }
+
+    /// The Rust interface takes the keyboard: the window itself has it.
+    fn native_take_keys(&mut self) {
+        if self.native.is_none() {
+            return;
+        }
+        // Quiet test runs never activate the window: keys are posted to it.
+        if !(cfg!(debug_assertions) && std::env::var_os("BLUMI_QUIET").is_some()) {
+            unsafe {
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(self.hwnd));
+            }
+        }
+        self.native_window_focus(true);
+    }
+
+    /// The window got or lost the keyboard (also from WM_SETFOCUS and
+    /// WM_KILLFOCUS): the Rust interface's text boxes follow.
+    pub fn native_window_focus(&mut self, on: bool) {
+        if let Some(n) = &self.native {
+            n.borrow_mut().window_focus(on);
+        }
+    }
+
+    /// A key, character or IME message for the Rust interface: blumi's
+    /// shortcuts first, as the page's AcceleratorKeyPressed gave them, then
+    /// the focused text box. None: Windows' default.
+    pub fn native_key(&mut self, msg: u32, w: windows::Win32::Foundation::WPARAM, l: windows::Win32::Foundation::LPARAM) -> Option<windows::Win32::Foundation::LRESULT> {
+        use windows::Win32::UI::{
+            Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT},
+            WindowsAndMessaging::{WM_KEYDOWN, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP},
+        };
+        self.native.as_ref()?;
+        let down = |k: u16| unsafe { GetKeyState(k as i32) } < 0;
+        if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
+            let k = crate::engine::KeyPress { vk: w.0 as u32, ctrl: down(VK_CONTROL.0), shift: down(VK_SHIFT.0), alt: down(VK_MENU.0) };
+            if let Some(c) = events::command_for(UI_ID, k) {
+                self.command(c);
+                self.settle();
+                return Some(windows::Win32::Foundation::LRESULT(0));
+            }
+        }
+        // Alt's keys are Windows' (Alt+F4, Alt+Space).
+        if matches!(msg, WM_SYSKEYDOWN | WM_SYSKEYUP | WM_SYSCHAR) {
+            return None;
+        }
+        let r = self.native.as_ref()?.borrow_mut().key(msg, w, l);
+        self.settle();
+        r
+    }
+
+    /// One of RichEdit's timers.
+    pub fn native_edit_timer(&mut self, id: usize) {
+        if let Some(n) = &self.native {
+            n.borrow_mut().edit_timer(id);
+        }
+        self.settle();
     }
 
     pub fn focus_target(&mut self, t: Target) {
@@ -3535,11 +3600,13 @@ impl App {
                 if let Some(ui) = &self.ui {
                     let _ = ui.focus();
                 }
+                self.native_take_keys();
             }
             Target::Page(id) => {
                 if let Some(v) = self.tab(id).and_then(|t| t.view.as_ref()) {
                     let _ = v.focus();
                 }
+                self.native_window_focus(false);
             }
         }
         self.focus = t;
@@ -3552,6 +3619,7 @@ impl App {
             if let Some(ui) = &self.ui {
                 let _ = ui.focus();
             }
+            self.native_take_keys();
         } else {
             self.focus_target(t);
         }
@@ -5913,13 +5981,31 @@ impl App {
     /// Draw the Rust interface again if anything changed.
     pub fn paint_native(&mut self) {
         let Some(n) = &self.native else { return };
+        // What the interface said meanwhile, acted on first (the page's
+        // posts came in later, too).
+        let said = std::mem::take(&mut n.borrow_mut().outbox);
+        if !said.is_empty() {
+            for v in said {
+                self.on_message(UI_ID, &v);
+            }
+            self.settle();
+            return;
+        }
+        let Some(n) = &self.native else { return };
         if !n.borrow().dirty {
             return;
         }
         let regions = n.borrow_mut().paint(&self.comp, self.size, self.scale);
         let moving = n.borrow().animating();
+        let caret = n.borrow().caret_due();
         if let Some(r) = regions {
             self.set_regions(&r);
+        }
+        // A caret blinking: the next blink.
+        if let Some(ms) = caret {
+            unsafe {
+                windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(self.hwnd), crate::window::TIMER_CARET, ms, None);
+            }
         }
         // Still moving: the next frame comes from TIMER_FRAME.
         if moving {
@@ -5939,6 +6025,15 @@ impl App {
 
     /// The pointer on the Rust interface: it acts as the UI page's messages did.
     pub fn native_mouse(&mut self, m: crate::engine::Mouse, p: POINT, keys: u32) {
+        if self.native.is_none() {
+            return;
+        }
+        // A press in the interface takes the keyboard, as a click in its
+        // WebView did; a tab it activates gives it to the page after.
+        if matches!(m, crate::engine::Mouse::Down(_) | crate::engine::Mouse::Double(_)) && self.focus != Target::Ui {
+            self.native_take_keys();
+            self.focus = Target::Ui;
+        }
         let Some(n) = &self.native else { return };
         let out = n.borrow_mut().mouse(m, p, self.scale, keys);
         for v in out {
@@ -5950,6 +6045,29 @@ impl App {
     /// Debug builds: a message as if the interface had sent it (tests).
     #[cfg(debug_assertions)]
     pub fn test_message(&mut self, v: &Value) {
+        if v["t"] == "winFocus" {
+            // Quiet runs never have the keyboard: as if they had it.
+            self.native_window_focus(true);
+            self.settle();
+            return;
+        }
+        if v["t"] == "set" {
+            // A setting changed, as the Settings page would change it.
+            self.on_message(SETTINGS_ID, v);
+            self.settle();
+            return;
+        }
+        if v["t"] == "openField" {
+            self.open_field(v["mode"].as_str().unwrap_or("page"));
+            self.settle();
+            return;
+        }
+        if v["t"] == "native" {
+            // A message for the interface, as blumi would post it.
+            self.post_ui(v["m"].clone());
+            self.paint_native();
+            return;
+        }
         if v["t"] == "slide" {
             // The folded sidebar's edge, as if the cursor had touched it.
             self.slide_on = v["on"].as_bool().unwrap_or(false);
