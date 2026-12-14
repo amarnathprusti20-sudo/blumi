@@ -38,9 +38,10 @@ moving on.
 - Rust (stable), `windows` crate, `webview2-com`
 - One shared `CoreWebView2Environment` for every tab and for the UI, so there is
   only one set of browser processes
-- Browser UI (sidebar, address field, Ctrl+K switcher, settings) is a small local
-  HTML/CSS/JS page hosted in its own WebView2 in the same environment, served via
-  `SetVirtualHostNameToFolderMapping`. It talks to Rust through `postMessage`.
+- Browser UI (sidebar, address field, Ctrl+K switcher, settings): until 0.1.12
+  a small local HTML/CSS/JS page in its own WebView2. Milestone 8 (the user's
+  choice of 2026-12-14) redraws all of it in Rust with Direct2D and
+  DirectWrite; WebView2 is then only for websites.
 - Storage: small JSON files in `%LOCALAPPDATA%\blumi\`
 - Passwords: blumi's own vault in Windows Credential Manager, protected by the
   Windows account, with Search's save and fill offers (changed in M4 planning:
@@ -249,6 +250,46 @@ release, and the installer on this PC.
   own process; w3schools showed no ads after.
 - Windows Hello: its answer was posted to the Settings window, which
   ignores it; now it goes to the main window.
+
+## Milestone 8: the interface in Rust (started 2026-12-14)
+
+The user's choices: everything blumi draws itself (sidebar, strip, address
+field, menus, cards, Settings, Add-ons) moves from the web page in `ui/` to
+Rust, drawn with Direct2D and DirectWrite on a DirectComposition visual where
+the UI WebView sits today. Replaced in place, no switch between old and new.
+Work happens on the `rust-ui` branch; main keeps 0.1.12 until the port
+matches today's interface item for item.
+
+Why: less memory (no WebView2 for blumi's own UI), faster to open, and no more
+bugs from the page and Rust disagreeing (like the sidebar of 0.1.11).
+
+Pieces, in order. Each ends with tests and a side-by-side check against
+0.1.12's interface.
+
+1. Drawing base (`src/ui/`): a D2D device context on a DComp surface; colours
+   and sizes from `app.css` (light, dark, Edge, Roomy, the font setting);
+   DirectWrite text with trimming; Segoe Fluent Icons glyphs; favicons
+   through WIC; an animation clock that follows Windows' animation effects;
+   a hit-test tree in place of `regions`; mouse, wheel, keys and focus.
+2. Sidebar and top strip: helm and window buttons, tab rows (marks,
+   titles, loading ring, close, asleep, private), New tab row, closing and
+   sliding animations, drag to reorder and out, rename, resize grip, fold
+   (Ctrl+S) and the taskbar-style slide, pins, folders, feeds, groups,
+   spaces buttons, extension buttons, profile badge.
+3. Typing: the address field (blank tab, floating, inline, line), its
+   suggestions, Ctrl+K, renaming, search boxes. Typing uses a windowless
+   RichEdit drawn through Direct2D (Windows' own IME, undo, clipboard,
+   spell check, right-to-left).
+4. Menus and cards: tab, pin, folder, group, space, split, rewind, more
+   menus; site card; blocked pop-up sign; reading look; notice; hide
+   elements (hint, veils); space card and spread; glance and peek;
+   bookmarks; password card; split seams; the wash.
+5. Settings and Add-ons as native pages shown in the tab's card, or in
+   their own window as today.
+6. Accessibility: UI Automation for every control, so Narrator, Voice
+   Access and keyboard use keep working (the web page gave this for free).
+7. Remove `ui/` and the UI WebView, measure memory against 0.1.12,
+   release.
 
 Later: code signing (removes the SmartScreen warning), winget and Scoop
 packages, Linux backend.

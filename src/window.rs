@@ -248,6 +248,11 @@ fn system_dark() -> bool {
 }
 
 /// Dark window frame (shadow, border, Alt+Tab) to match the look.
+/// Whether blumi is dark just now (the Look setting, or Windows').
+pub fn dark() -> bool {
+    DARK.with(|d| d.get())
+}
+
 pub fn set_dark(hwnd: HWND, look: &str) {
     let dark = look == "dark" || (look != "light" && system_dark());
     DARK.with(|d| d.set(dark));
@@ -306,7 +311,12 @@ fn target_id(t: Target) -> u64 {
     }
 }
 
-fn send(app: &App, t: Target, m: Mouse, keys: u32, p: POINT) {
+fn send(app: &mut App, t: Target, m: Mouse, keys: u32, p: POINT) {
+    // blumi's own interface, drawn in Rust: it takes the pointer itself.
+    if t == Target::Ui && app.native.is_some() {
+        app.native_mouse(m, p);
+        return;
+    }
     if let Some(v) = app.view_of(t) {
         v.send_mouse(m, keys, app.local(t, p));
     }

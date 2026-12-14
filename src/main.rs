@@ -45,6 +45,7 @@ mod routes;
 mod spaces;
 mod split;
 mod switcher;
+mod ui;
 mod ui_files;
 mod window;
 

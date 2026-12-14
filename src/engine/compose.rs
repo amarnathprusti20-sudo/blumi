@@ -7,7 +7,7 @@ use windows::{
         Foundation::HWND,
         Graphics::DirectComposition::{
             DCompositionCreateDevice2, IDCompositionDesktopDevice, IDCompositionRectangleClip,
-            IDCompositionTarget, IDCompositionVisual2,
+            IDCompositionSurfaceFactory, IDCompositionTarget, IDCompositionVisual2,
         },
     },
     core::Result,
@@ -59,6 +59,11 @@ impl Compositor {
             layer.visual.AddVisual(&v, false, None)?;
             Ok(v)
         }
+    }
+
+    /// Surfaces drawn with `d2d` (blumi's own interface).
+    pub fn surface_factory(&self, d2d: &windows::Win32::Graphics::Direct2D::ID2D1Device) -> Result<IDCompositionSurfaceFactory> {
+        unsafe { self.device.CreateSurfaceFactory(d2d) }
     }
 
     pub fn commit(&self) {

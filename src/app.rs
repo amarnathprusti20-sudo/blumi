@@ -424,6 +424,8 @@ pub struct App {
     sink: Rc<dyn Sink>,
     pub ui: Option<View>,
     ui_ready: bool,
+    /// blumi's interface drawn in Rust (Milestone 8), in place of the UI page.
+    pub native: Option<std::cell::RefCell<crate::ui::Native>>,
     tabs: Vec<Tab>,
     active: ViewId,
     next_id: ViewId,
@@ -580,6 +582,7 @@ impl App {
             sink: events::sink(),
             ui: None,
             ui_ready: false,
+            native: None,
             tabs: Vec::new(),
             active: 0,
             next_id: FIRST_TAB,
@@ -652,7 +655,14 @@ impl App {
         app.refresh_feeds();
         dlog!("app: {} tabs, ui dir {:?}", app.tabs.len(), app.ui_dir);
 
+        // Milestone 8 in progress: debug builds draw the interface in Rust
+        // with BLUMI_NATIVE, in place of the UI page.
+        if cfg!(debug_assertions) && std::env::var_os("BLUMI_NATIVE").is_some() {
+            app.native = Some(std::cell::RefCell::new(crate::ui::Native::new(&app.comp, &app.ui_layer)?));
+            app.ui_ready = true;
+        }
         let visual = app.comp.child(&app.ui_layer)?;
+        if app.native.is_none() {
         app.engine.create_view(
             hwnd,
             UI_ID,
@@ -665,6 +675,8 @@ impl App {
             },
         )?;
         dlog!("ui view requested");
+        }
+        let _ = visual;
 
         let active = app.active;
         if !app.tab(active).map(|t| t.url.is_empty()).unwrap_or(true) {
@@ -3782,6 +3794,7 @@ impl App {
             self.ext_fill_icons();
             self.push_state();
         }
+        self.paint_native();
         if self.session_dirty {
             self.session_dirty = false;
             crate::window::schedule_save(self.hwnd);
@@ -5876,9 +5889,31 @@ impl App {
     }
 
     fn post_ui(&self, v: Value) {
-        if let Some(ui) = &self.ui {
+        if let Some(n) = &self.native {
+            n.borrow_mut().receive(&v);
+        } else if let Some(ui) = &self.ui {
             let _ = ui.post_json(&v.to_string());
         }
+    }
+
+    /// Draw the Rust interface again if anything changed.
+    fn paint_native(&mut self) {
+        let Some(n) = &self.native else { return };
+        if !n.borrow().dirty {
+            return;
+        }
+        let regions = n.borrow_mut().paint(&self.comp, self.size, self.scale);
+        self.regions = Regions { edge: self.regions.edge, ..regions };
+    }
+
+    /// The pointer on the Rust interface: it acts as the UI page's messages did.
+    pub fn native_mouse(&mut self, m: crate::engine::Mouse, p: POINT) {
+        let Some(n) = &self.native else { return };
+        let out = n.borrow_mut().mouse(m, p, self.scale);
+        for v in out {
+            self.on_message(UI_ID, &v);
+        }
+        self.settle();
     }
 
     pub fn push_prefs_to_settings(&self) {
@@ -6019,7 +6054,7 @@ impl App {
             "picking": self.picking.is_some() && self.picking == Some(self.active),
             "hidden": self.review_state(),
         });
-        let _ = self.ui.as_ref().map(|ui| ui.post_json(&state.to_string()));
+        self.post_ui(state);
     }
 
     // ---- saving -----------------------------------------------------------
