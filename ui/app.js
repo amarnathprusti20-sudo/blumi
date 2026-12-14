@@ -37,7 +37,7 @@ const col = $('#col'), strip = $('#strip'), hole = $('#hole');
 wv && wv.addEventListener('message', e => {
   const m = e.data;
   if (m.t === 'state') { S = m; render(); }
-  else if (m.t === 'mouseOut') { pointer.in = false; slideAwayLater(); }
+  else if (m.t === 'slide') slideTo(m.on);
   else if (m.t === 'field') openField(m.mode);
   else if (m.t === 'suggest') gotSuggest(m);
   else if (m.t === 'closeField') closeField(true);
@@ -338,13 +338,13 @@ function makeRow(t, rows) {
 
 // A tab closing: it fades where it was, and the rows after it slide into
 // its place rather than jumping.
-const CLOSE_MS = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 180;
+const closeMs = () => matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 180;
 const CLOSE_EASE = 'cubic-bezier(.2, .9, .25, 1)';
 
 /// Before the rows change: if a tab has gone, note where everything was and
 /// leave a fading copy of its row. Hand the result to slideFrom afterwards.
 function closingStart(container, rows) {
-  if (!CLOSE_MS) return null;
+  if (!closeMs()) return null;
   const open = new Set(S.tabs.map(t => t.id));
   const gone = [...rows].filter(([id]) => !open.has(id)).map(([, row]) => row);
   if (!gone.length) return null;
@@ -362,7 +362,7 @@ function fadeGhost(row) {
   g.removeAttribute('data-id');
   Object.assign(g.style, { position: 'absolute', left: row.offsetLeft + 'px', top: row.offsetTop + 'px', width: row.offsetWidth + 'px', height: row.offsetHeight + 'px', margin: '0', pointerEvents: 'none' });
   row.parentNode.append(g);
-  g.animate([{ opacity: 1, transform: 'scale(1)' }, { opacity: 0, transform: 'scale(.96)' }], { duration: CLOSE_MS, easing: 'ease-out' })
+  g.animate([{ opacity: 1, transform: 'scale(1)' }, { opacity: 0, transform: 'scale(.96)' }], { duration: closeMs(), easing: 'ease-out' })
     .finished.then(() => g.remove(), () => g.remove());
 }
 
@@ -373,7 +373,7 @@ function slideFrom(was) {
     if (!c.isConnected) continue;
     const n = c.getBoundingClientRect();
     const dx = r.left - n.left, dy = r.top - n.top;
-    if (dx || dy) c.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration: CLOSE_MS, easing: CLOSE_EASE });
+    if (dx || dy) c.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration: closeMs(), easing: CLOSE_EASE });
   }
 }
 
@@ -730,7 +730,7 @@ function notice(text) {
 function renderSensor() {
   const sensor = $('#sensor');
   const folded = S.folded;
-  sensor.classList.toggle('on', folded && !S.fullscreen && !ui.slide);
+  sensor.classList.remove('on'); // blumi watches the edge itself
   if (!folded) { ui.slide = false; return; }
   if (sidebar()) {
     const right = P('sidebar.position') === 'right';
@@ -741,64 +741,30 @@ function renderSensor() {
   }
 }
 
+// Windows' animation effects, as they are now (they can be switched on and
+// off while blumi runs).
+const still = matchMedia('(prefers-reduced-motion: reduce)');
 // Matches the slide-out in app.css; none when Windows' animation effects are off.
-const LEAVE_MS = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 160;
-$('#sensor').addEventListener('pointerenter', () => { ui.slide = true; clearTimeout(ui.slideTimer); ui.slideAway = false; render(); setTimeout(slideAwayLater, 400); });
-// Slides away once the pointer is off it, and not while a menu or the
-// address is open there. Where the pointer is comes from every move, not
-// from entering and leaving the panel: flicked in and straight out, it never
-// entered, and would never have left.
-const pointer = { x: -1, y: -1, in: false };
-addEventListener('pointermove', e => { pointer.x = e.clientX; pointer.y = e.clientY; pointer.in = true; }, true);
-// The panel reaches the window's edges on the side it is docked to: the
-// margin around its card, where the pointer rests to bring it out, is on it.
-function overPanel(panel) {
-  const r = restRect(panel);
-  if (!pointer.in || !r) return false;
-  let { x, y, w, h } = r;
-  if (panel === col) {
-    if (col.classList.contains('right')) w = innerWidth - x; else { w += x; x = 0; }
-    y = 0; h = innerHeight;
-  } else {
-    h += y; y = 0; x = 0; w = innerWidth;
+const leaveMs = () => still.matches ? 0 : 160;
+// blumi says when the folded sidebar comes out and goes, from where the
+// cursor is (like the taskbar set to hide by itself): no pointer events here
+// to miss on a flick or when the mouse leaves the window.
+function slideTo(on) {
+  const panel = sidebar() ? col : strip;
+  clearTimeout(ui.slideTimer);
+  if (on) {
+    col.classList.remove('leaving'); strip.classList.remove('leaving');
+    if (!ui.slide) { ui.slide = true; render(); }
+    return;
   }
-  return pointer.x >= x && pointer.x < x + w && pointer.y >= y && pointer.y < y + h;
-}
-// Back on the panel while it slides off: it stays.
-function stayOut(panel) {
-  clearTimeout(ui.slideTimer);
-  ui.slideAway = false;
-  panel.classList.remove('leaving');
-}
-function slideAway(panel) {
-  if (!ui.slide || overPanel(panel) || ui.menu || ui.field && ui.field.kind !== 'blank' && ui.field.kind !== 'float') return;
-  if (ui.slideAway || panel.classList.contains('leaving')) return; // already on its way
-  ui.slideAway = true;
-  clearTimeout(ui.slideTimer);
-  ui.slideTimer = setTimeout(() => {
-    ui.slideAway = false;
-    if (overPanel(panel)) return;
-    // Slide back out, then fold away.
-    panel.classList.add('leaving');
-    ui.slideTimer = setTimeout(() => { panel.classList.remove('leaving'); ui.slide = false; render(); }, LEAVE_MS);
-  }, 350);
-}
-function slideAwayLater() {
-  setTimeout(() => slideAway(sidebar() ? col : strip), 0);
-}
-for (const panel of [col, strip]) {
-  panel.addEventListener('pointerleave', () => slideAway(panel));
-  panel.addEventListener('pointerenter', () => stayOut(panel));
-}
-// Off the panel anywhere else in the window, or off the UI altogether (onto
-// the page, or out of the window).
-addEventListener('pointermove', () => {
   if (!ui.slide) return;
-  const p = sidebar() ? col : strip;
-  if (!overPanel(p)) slideAway(p);
-  else if (ui.slideAway || p.classList.contains('leaving')) stayOut(p);
-});
-document.documentElement.addEventListener('pointerleave', () => { pointer.in = false; slideAwayLater(); });
+  panel.classList.add('leaving');
+  ui.slideTimer = setTimeout(() => { col.classList.remove('leaving'); strip.classList.remove('leaving'); ui.slide = false; render(); }, leaveMs());
+}
+// A menu or the address closed: blumi hears it holds the sidebar no more.
+function slideAwayLater() {
+  setTimeout(sendRegions, 0);
+}
 
 // ---------------------------------------------------------------- tabs: click, drag, menu
 
@@ -1358,6 +1324,11 @@ function sendRegions() {
       const n = $(e); if (n && !n.hidden) { const r = rect(n); if (r) R.capture.push(r); }
     }
     if (ui.slide) { const r = restRect(panel); if (r) R.capture.push(r); }
+    if (S.folded) {
+      const side = sidebar() ? (P('sidebar.position') === 'right' ? 'right' : 'left') : 'top';
+      const hold = !!(ui.menu || ui.field && ui.field.kind !== 'blank' && ui.field.kind !== 'float' || ui.renaming != null || ui.spaceCard);
+      R.edge = { side, w: sidebar() && P('layout.cards') ? 8 : 6, panel: ui.slide ? restRect(panel) : null, hold };
+    }
     for (const d of ui.seams || []) { const r = rect(d); if (r) R.capture.push(r); }
     R.full = ui.menu || !!(ui.field && ui.field.kind !== 'blank') || ui.renaming != null || !!ui.spaceCard || !!ui.spread || !!ui.bookmarks;
   }

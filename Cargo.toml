@@ -1,6 +1,6 @@
 [package]
 name = "blumi-browser"
-version = "0.1.11"
+version = "0.1.12"
 edition = "2024"
 description = "blumi: a small, quiet, low-RAM browser for Windows"
 license = "MIT"

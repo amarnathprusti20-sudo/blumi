@@ -131,6 +131,29 @@ pub struct Regions {
     pub capture: Vec<Rect>,
     /// The UI covers everything (floating field, dialogs).
     pub full: bool,
+    /// The folded sidebar's edge, while there is one to slide it out from.
+    pub edge: Option<Edge>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Side {
+    Left,
+    Right,
+    Top,
+}
+
+/// Where the folded sidebar comes out from, like the taskbar set to hide by
+/// itself: blumi looks where the cursor is, many times a second, so a flick
+/// or leaving the window can't leave it out or keep it in.
+#[derive(Clone, Copy, Debug)]
+pub struct Edge {
+    pub side: Side,
+    /// How deep the edge is that brings it out (physical pixels).
+    pub depth: i32,
+    /// The slid-out panel, once the UI has drawn it.
+    pub panel: Option<Rect>,
+    /// A menu or the address is open on it: it stays out.
+    pub hold: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -433,6 +456,9 @@ pub struct App {
     pub last_middle: Option<Instant>,
     /// When a page last got a left or middle press (pop-unders come with one).
     pub last_press: Option<Instant>,
+    /// The folded sidebar is out, and since when the cursor has been off it.
+    slide_on: bool,
+    slide_off_since: Option<Instant>,
     /// The link under the last press on a page, as that page said.
     pub pressed_link: Option<(ViewId, String)>,
     /// Your own filters, as Settings shows them.
@@ -566,6 +592,8 @@ impl App {
             card: Rect::default(),
             radius: 0.0,
             anim: None,
+            slide_on: false,
+            slide_off_since: None,
             animate_next: false,
             hole: Rect::default(),
             scale: 1.0,
@@ -5785,7 +5813,66 @@ impl App {
             close: rect(&v["close"]),
             capture: list("capture"),
             full: v["full"].as_bool().unwrap_or(false),
+            edge: edge_of(&v["edge"], s),
         };
+        if self.regions.edge.is_none() {
+            self.slide_on = false;
+            self.slide_off_since = None;
+        }
+    }
+
+    /// The sidebar's edge, checked like the taskbar's (every ~30 ms): the
+    /// cursor on the edge brings it out; off it for a moment, it goes.
+    pub fn edge_tick(&mut self) {
+        use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+        use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetClientRect, GetCursorPos, IsIconic, WindowFromPoint, GA_ROOT};
+        let Some(edge) = self.regions.edge else { return };
+        if self.fullscreen || unsafe { IsIconic(self.hwnd) }.as_bool() {
+            return;
+        }
+        let mut sp = POINT::default();
+        if unsafe { GetCursorPos(&mut sp) }.is_err() {
+            return;
+        }
+        let mut client = RECT::default();
+        let _ = unsafe { GetClientRect(self.hwnd, &mut client) };
+        let mut p = sp;
+        let _ = unsafe { ScreenToClient(self.hwnd, &mut p) };
+        let ours = unsafe { GetAncestor(WindowFromPoint(sp), GA_ROOT) } == self.hwnd;
+        let (w, h) = (client.right, client.bottom);
+        let inside = p.x >= 0 && p.y >= 0 && p.x < w && p.y < h;
+        // The window's edge, or the screen's when the window reaches it
+        // (a flick stops at the screen's edge, a pixel or two short of ours).
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = unsafe { GetMonitorInfoW(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST), &mut mi) };
+        let at_edge = ours && edge_hit(&edge, p, sp, (w, h), &mi.rcMonitor);
+        if !self.slide_on {
+            if at_edge && !self.button_down() {
+                self.slide_on = true;
+                self.slide_off_since = None;
+                self.post_ui(json!({"t": "slide", "on": true}));
+            }
+            return;
+        }
+        // Out: on the panel (reaching to the window's edge it's docked to)
+        // or its edge, it stays; a held button or an open menu keeps it too.
+        let on_panel = at_edge || (inside && panel_hit(&edge, p));
+        if on_panel || edge.hold || self.button_down() {
+            self.slide_off_since = None;
+            return;
+        }
+        let since = *self.slide_off_since.get_or_insert_with(Instant::now);
+        if since.elapsed().as_millis() >= SLIDE_HIDE_MS {
+            self.slide_on = false;
+            self.slide_off_since = None;
+            self.post_ui(json!({"t": "slide", "on": false}));
+        }
+    }
+
+    /// A mouse button is held (dragging a tab out, say): the sidebar waits.
+    fn button_down(&self) -> bool {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
+        [VK_LBUTTON, VK_MBUTTON, VK_RBUTTON].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } as u16 & 0x8000 != 0)
     }
 
     fn post_ui(&self, v: Value) {
@@ -6015,6 +6102,39 @@ fn base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn sidebar_edge_like_the_taskbar() {
+        use super::{edge_hit, panel_hit, Edge, Rect, Side};
+        use windows::Win32::Foundation::{POINT, RECT};
+        let pt = |x, y| POINT { x, y };
+        let mon = RECT { left: 0, top: 0, right: 1920, bottom: 1200 };
+        let left = Edge { side: Side::Left, depth: 8, panel: Some(Rect { x: 8, y: 8, w: 232, h: 1184 }), hold: false };
+        // A window at x=100 on the screen: its own edge brings it out, a little in doesn't.
+        assert!(edge_hit(&left, pt(0, 500), pt(100, 500), (1600, 1000), &mon));
+        assert!(edge_hit(&left, pt(7, 500), pt(107, 500), (1600, 1000), &mon));
+        assert!(!edge_hit(&left, pt(8, 500), pt(108, 500), (1600, 1000), &mon));
+        assert!(!edge_hit(&left, pt(-3, 500), pt(97, 500), (1600, 1000), &mon)); // off the window, mid-screen
+        // Maximized, its client area starting 8px past the screen: a flick to the screen's edge.
+        assert!(edge_hit(&left, pt(8, 500), pt(0, 500), (1920, 1200), &mon));
+        assert!(edge_hit(&left, pt(-8, 500), pt(0, 500), (1920, 1200), &mon));
+        // Above or below the window: no.
+        assert!(!edge_hit(&left, pt(0, -1), pt(100, 99), (1600, 1000), &mon));
+        // Right side, top strip.
+        let right = Edge { side: Side::Right, ..left };
+        assert!(edge_hit(&right, pt(1599, 10), pt(1699, 10), (1600, 1000), &mon));
+        assert!(!edge_hit(&right, pt(1500, 10), pt(1600, 10), (1600, 1000), &mon));
+        assert!(edge_hit(&right, pt(1925, 10), pt(1919, 10), (1920, 1200), &mon));
+        let top = Edge { side: Side::Top, depth: 6, panel: Some(Rect { x: 0, y: 0, w: 1600, h: 44 }), hold: false };
+        assert!(edge_hit(&top, pt(800, 2), pt(900, 102), (1600, 1000), &mon));
+        assert!(!edge_hit(&top, pt(800, 6), pt(900, 106), (1600, 1000), &mon));
+        // On the panel, including the margin to the window's edge; past it, not.
+        assert!(panel_hit(&left, pt(2, 300)) && panel_hit(&left, pt(239, 300)));
+        assert!(!panel_hit(&left, pt(240, 300)));
+        assert!(panel_hit(&right, pt(9, 300)) && !panel_hit(&right, pt(7, 300)));
+        assert!(panel_hit(&top, pt(5, 43)) && !panel_hit(&top, pt(5, 44)));
+        assert!(panel_hit(&Edge { panel: None, ..left }, pt(1000, 300)));
+    }
+
+    #[test]
     fn base64_matches() {
         assert_eq!(super::base64(b""), "");
         assert_eq!(super::base64(b"f"), "Zg==");
@@ -6062,4 +6182,49 @@ mod origin_tests {
         assert_eq!(super::origin_of("http://localhost:8765/a"), "http://localhost:8765");
         assert_eq!(super::origin_of("https://u:p@site.com#h"), "https://site.com");
     }
+}
+
+/// How long the cursor is off the slid-out sidebar before it goes (the taskbar
+/// waits about as long).
+const SLIDE_HIDE_MS: u128 = 350;
+
+/// The cursor (`p` in client pixels, `sp` on the screen) is on the edge that
+/// brings the sidebar out: the window's edge, or the screen's when the window
+/// reaches it (a flick stops at the screen's edge, short of the window's).
+fn edge_hit(edge: &Edge, p: POINT, sp: POINT, (w, h): (i32, i32), m: &RECT) -> bool {
+    let d = edge.depth;
+    // Within a few edge-depths of the window's edge either way: a maximized
+    // window's client area can start a little past the screen's.
+    let near = |off: i32| off > -d * 4 && off < d * 4;
+    match edge.side {
+        Side::Left => p.y >= 0 && p.y < h && ((0..d).contains(&p.x) || sp.x <= m.left && near(p.x)),
+        Side::Right => p.y >= 0 && p.y < h && ((w - d..w).contains(&p.x) || sp.x >= m.right - 1 && near(w - 1 - p.x)),
+        Side::Top => p.x >= 0 && p.x < w && ((0..d).contains(&p.y) || sp.y <= m.top && near(p.y)),
+    }
+}
+
+/// The cursor is on the slid-out panel, which reaches to the window's edge it
+/// is docked to (the margin around its card counts). Not drawn yet: it is.
+fn panel_hit(edge: &Edge, p: POINT) -> bool {
+    match edge.panel {
+        None => true,
+        Some(r) => match edge.side {
+            Side::Left => p.x < r.x + r.w,
+            Side::Right => p.x >= r.x,
+            Side::Top => p.y < r.y + r.h,
+        },
+    }
+}
+
+/// The UI's `edge` (CSS px) in physical pixels.
+fn edge_of(v: &Value, scale: f32) -> Option<Edge> {
+    let side = match v["side"].as_str()? {
+        "left" => Side::Left,
+        "right" => Side::Right,
+        "top" => Side::Top,
+        _ => return None,
+    };
+    let f = |x: &Value| x.as_f64().map(|x| (x as f32 * scale).round() as i32);
+    let panel = (|| Some(Rect { x: f(&v["panel"]["x"])?, y: f(&v["panel"]["y"])?, w: f(&v["panel"]["w"])?, h: f(&v["panel"]["h"])? }))();
+    Some(Edge { side, depth: f(&v["w"]).unwrap_or(6).max(2), panel, hold: v["hold"].as_bool().unwrap_or(false) })
 }

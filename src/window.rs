@@ -59,6 +59,9 @@ pub const TIMER_PICTURE: usize = 10;
 pub const TIMER_SYNC: usize = 11;
 /// The next look for an update: a minute after start, then hourly.
 pub const TIMER_UPDATE: usize = 12;
+/// Where the cursor is, for the folded sidebar's edge (like the taskbar's).
+pub const TIMER_EDGE: usize = 13;
+const EDGE_TICK: u32 = 30;
 /// Once a minute: put tabs left alone long enough to sleep.
 const TIMER_SLEEP: usize = 4;
 #[cfg(not(debug_assertions))]
@@ -185,6 +188,7 @@ pub fn start(app: App) {
     APP.with(|a| *a.borrow_mut() = Some(app));
     unsafe {
         SetTimer(Some(hwnd), TIMER_SLEEP, SLEEP_TICK, None);
+        SetTimer(Some(hwnd), TIMER_EDGE, EDGE_TICK, None);
     }
     events::kick();
 }
@@ -305,13 +309,6 @@ fn target_id(t: Target) -> u64 {
 fn send(app: &App, t: Target, m: Mouse, keys: u32, p: POINT) {
     if let Some(v) = app.view_of(t) {
         v.send_mouse(m, keys, app.local(t, p));
-    }
-    // WebView2 gives the page no pointerleave for a forwarded leave, so the
-    // UI hears it from blumi: the slid-out sidebar can then fold away.
-    if matches!((t, m), (Target::Ui, Mouse::Leave)) {
-        if let Some(ui) = &app.ui {
-            let _ = ui.post_json(r#"{"t":"mouseOut"}"#);
-        }
     }
 }
 
@@ -632,6 +629,10 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                             app.filters_tick();
                         });
                         SetTimer(Some(hwnd), TIMER_SLEEP, SLEEP_TICK, None);
+                    }
+                    TIMER_EDGE => {
+                        with_app(|app| app.edge_tick());
+                        SetTimer(Some(hwnd), TIMER_EDGE, EDGE_TICK, None);
                     }
                     TIMER_FOLD => {
                         if with_app(|app| app.fold_tick()) == Some(true) {
