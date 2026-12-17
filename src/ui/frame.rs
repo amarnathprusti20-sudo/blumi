@@ -13,7 +13,9 @@ use super::{
     edit::Edit,
     field::{Field, Kind, Rename, Row, Typing, Which},
     images::Images,
-    cards::SpaceCard,
+    cards::{SpaceCard, Spread, Veils, spread_panel},
+    glance::{GlanceCard, PeekBox, hostname, unread_of},
+    bookmarks::{self as bms, Bm, Row as BmRowKind},
     menu::{self as menus, AskCard, Icon, Menu},
     num, on, pref,
     paint::{Painter, R},
@@ -92,6 +94,11 @@ pub struct Frame<'a> {
     pub typing: Typing<'a>,
     pub menu: Option<&'a Menu>,
     pub notice: Option<&'a (String, std::time::Instant)>,
+    pub veils: Option<&'a Veils>,
+    pub spread: Option<&'a Spread>,
+    pub glance: Option<&'a GlanceCard>,
+    pub peek: Option<&'a PeekBox>,
+    pub bm: Option<&'a Bm>,
     /// The window in CSS pixels.
     pub w: f32,
     pub h: f32,
@@ -168,8 +175,11 @@ impl<'a> Frame<'a> {
         }
         let (hole, radius) = self.view.hole.unwrap_or((rect_of(&self.s["hole"]), if cards && !e2e { 10.0 } else { 0.0 }));
         p.clear_round(hole, radius);
+        self.seams(p, out, false);
         self.page_row(p, out);
         self.blank_page(p, out);
+        // The seams' grips stand over the pages (z-index 4).
+        self.seams(p, out, true);
         if self.sidebar() {
             self.column(p, out, frame);
         } else {
@@ -180,14 +190,31 @@ impl<'a> Frame<'a> {
         // (6), the hint and the notice (7), the list under a field (9).
         self.chip(p, out);
         self.look(p, out);
+        if let Some(v) = self.veils {
+            self.veils(p, out, v);
+        }
         self.hint(p);
         self.notice(p);
         self.pop(p, out);
+        if let Some(sp) = self.spread {
+            self.spread(p, sp);
+        }
+        self.pw_card(p, out);
+        if let Some(b) = self.bm {
+            self.bookmarks(p, out, b);
+        }
         if let Some(c) = self.typing.ask {
             self.ask_card(p, out, c);
         }
         if let Some(c) = self.typing.space {
             self.space_card(p, out, c);
+        }
+        // The glance and the peek (z-index 40).
+        if let Some(g) = self.glance {
+            self.glance(p, g);
+        }
+        if let Some(b) = self.peek {
+            self.peek(p, out, b);
         }
         // Menus over everything: the space card's direction menu stands in
         // for its `<select>`, whose list Chromium drew over the page.
@@ -1968,5 +1995,619 @@ impl<'a> Frame<'a> {
         p.shadow(r, h / 2.0, 6.0, 18.0, 0.18);
         p.round(r, h / 2.0, bg);
         p.text(text, &style.align(Align::Center), r, ink);
+    }
+}
+
+impl<'a> Frame<'a> {
+    /// #veils (renderVeils): the site, what is hidden on it with a Restore
+    /// each, Hide something… and Restore all; 380 wide, where it was put.
+    fn veils(&self, p: &mut Painter<Part>, out: &mut Out, v: &Veils) {
+        let t = self.t;
+        let hd = &self.s["hidden"];
+        let none = Vec::new();
+        let list = hd["veils"].as_array().unwrap_or(&none);
+        let lh = |size: f32| 1.2 * size;
+        let w = 380.0;
+        // .head: 10/10/6/16 round a 26 px door.
+        let head_h = 10.0 + 26.0 + 6.0;
+        // .rows: each .vrow 8/10, a label and maybe a note; lines between.
+        let row_h = |v: &Value| 16.0 + lh(13.0) + if v["note"].as_str().is_some_and(|n| !n.is_empty()) { lh(11.5) } else { 0.0 };
+        let rows: f32 = list.iter().enumerate().map(|(i, r)| row_h(r) + if i > 0 { 1.0 } else { 0.0 }).sum();
+        let body_h = if list.is_empty() { 14.0 + lh(13.0) + 14.0 + 2.0 } else { 2.0 + lh(11.5) + 6.0 + (rows + 2.0).min(320.0) };
+        let pill_h = lh(12.0) + 10.0 + 2.0;
+        let foot_h = 12.0 + pill_h + 12.0;
+        let r = R::new(v.at.0, v.at.1, w, head_h + body_h + foot_h);
+        v.boxed.set(Some(r));
+        p.shadow(r, 14.0, 10.0, 30.0, 0.16);
+        p.round(r, 14.0, t.ground);
+        p.outline(r, 14.0, t.hairline, 1.0);
+        p.hit(r, Part::VeilBox);
+        out.capture.push(r.moved(p.dx, p.dy));
+        // The head: the host, and the door that closes it.
+        let head = R::new(r.x, r.y, w, head_h);
+        p.hit(head, Part::VeilHead);
+        let door = R::new(r.right() - 1.0 - 10.0 - 26.0, r.y + 1.0 + 10.0, 26.0, 26.0);
+        let host = hd["host"].as_str().unwrap_or("");
+        p.text(host, &Style::ui(13.0).weight(600), R::new(r.x + 1.0 + 16.0, door.y, door.x - r.x - 17.0, 26.0), t.ink);
+        self.door(p, door, "\u{E8BB}", 11.0, Part::VeilX, false);
+        // The body, 12 in from each side.
+        let (bx, bw) = (r.x + 1.0 + 12.0, w - 2.0 - 24.0);
+        let mut y = r.y + 1.0 + head_h;
+        if list.is_empty() {
+            let b = R::new(bx, y, bw, body_h);
+            p.outline(b, 10.0, t.hairline, 1.0);
+            p.text("Nothing is hidden here.", &Style::ui(13.0), R::new(b.x + 15.0, b.y + 15.0, b.w - 30.0, lh(13.0)), t.muted);
+        } else {
+            p.text("Hidden on this site \u{2014} rest on a line to see it", &Style::ui(11.5), R::new(bx + 4.0, y + 2.0, bw - 8.0, lh(11.5)), t.muted);
+            y += 2.0 + lh(11.5) + 6.0;
+            let b = R::new(bx, y, bw, (rows + 2.0).min(320.0));
+            v.room.set((rows + 2.0 - b.h).max(0.0));
+            let scroll = v.scroll.min(v.room.get());
+            p.hit(b, Part::VeilRows);
+            let inner = R::new(b.x + 1.0, b.y + 1.0, b.w - 2.0, b.h - 2.0);
+            p.push_layer(1.0, Some((inner, 9.0)), None);
+            let mut ry = inner.y - scroll;
+            for (i, item) in list.iter().enumerate() {
+                if i > 0 {
+                    p.fill(R::new(inner.x, ry, inner.w, 1.0), t.hairline);
+                    ry += 1.0;
+                }
+                let rh = row_h(item);
+                let row = R::new(inner.x, ry, inner.w, rh);
+                ry += rh;
+                if row.bottom() < inner.y || row.y > inner.bottom() {
+                    continue;
+                }
+                let over = matches!(self.hover, Some(Part::VeilRow(j) | Part::VeilRestore(j)) if *j == i);
+                let k = self.fade(&format!("veil:{i}"), if over { 1.0 } else { 0.0 }, 120);
+                if k > 0.0 {
+                    p.fill(row, t.wash.alpha(t.wash.3 * k));
+                }
+                p.hit(row.clip(&inner), Part::VeilRow(i));
+                // .quick: Restore, 12 px, 3/8 padding.
+                let qs = Style::ui(12.0);
+                let qw = p.width("Restore", &qs) + 16.0;
+                let q = R::new(row.right() - 10.0 - qw, row.y + (rh - (lh(12.0) + 6.0)) / 2.0, qw, lh(12.0) + 6.0);
+                let qk = self.fade(&format!("veil:q{i}"), if self.hot(&Part::VeilRestore(i)) { 1.0 } else { 0.0 }, 120);
+                if qk > 0.0 {
+                    p.round(q, 6.0, t.wash.alpha(t.wash.3 * qk));
+                }
+                p.text("Restore", &qs.align(Align::Center), q, mix(t.muted, t.ink, qk));
+                p.hit(q.clip(&inner), Part::VeilRestore(i));
+                let words = R::new(row.x + 10.0, row.y + 8.0, q.x - 10.0 - row.x - 10.0, lh(13.0));
+                p.text(item["label"].as_str().unwrap_or(""), &Style::ui(13.0), words, t.ink);
+                if let Some(note) = item["note"].as_str().filter(|n| !n.is_empty()) {
+                    p.text(note, &Style::ui(11.5), R::new(words.x, words.bottom(), words.w, lh(11.5)), t.muted);
+                }
+            }
+            p.pop_layer();
+            p.outline(b, 10.0, t.hairline, 1.0);
+        }
+        // .foot: Hide something… (filled), and Restore all when there is any.
+        let fy = r.y + 1.0 + head_h + body_h + 12.0;
+        let mut fx = r.x + 1.0 + 12.0;
+        let mut pill = |p: &mut Painter<Part>, label: &str, filled: bool, part: Part| {
+            let pw = p.width(label, &Style::ui(12.0)) + 24.0 + 2.0;
+            let b = R::new(fx, fy, pw, pill_h);
+            let (bg, border, ink) = if filled { (t.ink, t.ink, t.ground) } else { (t.ground, t.hairline, t.ink) };
+            p.round(b, b.h / 2.0, bg);
+            p.outline(b, b.h / 2.0, border, 1.0);
+            p.text(label, &Style::ui(12.0).align(Align::Center), b, ink);
+            p.hit(b, part);
+            fx += pw + 8.0;
+        };
+        pill(p, "Hide something\u{2026}", true, Part::VeilPick);
+        if !list.is_empty() {
+            pill(p, "Restore all", false, Part::VeilAll);
+        }
+    }
+}
+
+impl<'a> Frame<'a> {
+    /// #spread (renderSpread): over the card, a 240 px panel for each space
+    /// with its name and its tabs, side by side, scrolling sideways.
+    fn spread(&self, p: &mut Painter<Part>, sp: &Spread) {
+        let t = self.t;
+        let card = rect_of(&self.s["card"]);
+        let none = Vec::new();
+        let rows = self.s["spread"].as_array().unwrap_or(&none);
+        let spaces = self.s["spaces"].as_array().unwrap_or(&none);
+        p.round(card, 10.0, t.frame);
+        p.hit(card, Part::SpreadBox);
+        let shown: Vec<(usize, &Value, &Value)> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, row)| spaces.iter().find(|s| s["id"] == row["space"]).map(|s| (i, row, s)))
+            .collect();
+        let n = shown.len() as f32;
+        let content = 12.0 + n * 240.0 + (n - 1.0).max(0.0) * 10.0 + 12.0;
+        sp.room_x.set((content - card.w).max(0.0));
+        let sx = sp.x.min(sp.room_x.get());
+        let carry = sp.carry.as_ref().filter(|c| c.moved);
+        let over = carry.and_then(|_| spread_panel(self.hover));
+        p.push_layer(1.0, Some((card, 10.0)), None);
+        let accent = Rgba::hex(0x3478f6);
+        let title = Style::ui(t.title);
+        for (k, (i, row, space)) in shown.iter().enumerate() {
+            let i = *i;
+            let r = R::new(card.x + 12.0 + k as f32 * 250.0 - sx, card.y + 12.0, 240.0, card.h - 24.0);
+            if r.right() < card.x || r.x > card.right() {
+                continue;
+            }
+            let tint = space::tint(space);
+            let here = row["space"] == self.s["space"];
+            let bg = match tint {
+                Some(c) => space::mix_srgb(c, t.ground, 0.1),
+                None => t.ground.alpha(t.ground.3 * 0.9),
+            };
+            // The ring: 2 px in the space's colour on the one on screen.
+            if here {
+                p.round(r.inset(-2.0), 12.0, tint.unwrap_or(accent));
+            } else {
+                p.round(r.inset(-1.0), 11.0, t.hairline);
+            }
+            p.round(r, 10.0, t.frame);
+            p.round(r, 10.0, bg);
+            p.hit(r.clip(&card), Part::SpreadPanel(i));
+            // .phead: the space's glyph and name, 6/8 in.
+            let hh = 1.2 * t.title + 12.0;
+            let head = R::new(r.x + 6.0, r.y + 8.0, r.w - 12.0, hh);
+            let hk = self.fade(&format!("spread:h{i}"), if self.hot(&Part::SpreadHead(i)) { 1.0 } else { 0.0 }, 120);
+            if hk > 0.0 {
+                p.round(head, 8.0, t.hover.alpha(t.hover.3 * hk));
+            }
+            let gw = 14.0;
+            p.text(space["glyph"].as_str().unwrap_or(""), &Style::glyph(14.0), R::new(head.x + 8.0, head.y, gw, hh), tint.unwrap_or(t.ink));
+            p.text(space["name"].as_str().unwrap_or(""), &title.weight(600), R::new(head.x + 8.0 + gw + 8.0, head.y, head.w - 16.0 - gw - 8.0, hh), t.ink);
+            p.hit(head.clip(&card), Part::SpreadHead(i));
+            // .plist: the rows, a pixel apart, scrolling.
+            let list = R::new(head.x, head.bottom(), head.w, r.bottom() - 8.0 - head.bottom());
+            let tabs = row["tabs"].as_array().unwrap_or(&none);
+            let rh = t.row;
+            let full = if tabs.is_empty() { 8.0 + 1.2 * 12.0 + 8.0 } else { tabs.len() as f32 * (rh + 1.0) - 1.0 };
+            let room = (full - list.h).max(0.0);
+            sp.rooms.borrow_mut().insert(i, room);
+            let ly = sp.lists.get(&i).copied().unwrap_or(0.0).min(room);
+            let lclip = list.clip(&card);
+            p.hit(lclip, Part::SpreadList(i));
+            p.push_layer(1.0, Some((lclip, 0.0)), None);
+            if tabs.is_empty() {
+                p.text("No tabs", &Style::ui(12.0), R::new(list.x + 8.0, list.y + 8.0, list.w - 16.0, 1.2 * 12.0), t.ink.alpha(0.5));
+            }
+            for (j, tab) in tabs.iter().enumerate() {
+                let b = R::new(list.x, list.y + j as f32 * (rh + 1.0) - ly, list.w, rh);
+                if b.bottom() < list.y || b.y > list.bottom() {
+                    continue;
+                }
+                let id = tab["id"].as_u64().unwrap_or(0);
+                let part = Part::SpreadRow(id, i);
+                let live = tab["id"] == row["active"];
+                let rk = self.fade(&format!("spread:r{id}"), if self.hot(&part) && carry.is_none() { 1.0 } else { 0.0 }, 120);
+                if live {
+                    p.round(b, 8.0, t.wash);
+                } else if rk > 0.0 {
+                    p.round(b, 8.0, t.hover.alpha(t.hover.3 * rk));
+                }
+                self.spread_row(p, tab, b);
+                p.hit(b.clip(&lclip), part);
+            }
+            p.pop_layer();
+            // .drop: a dashed ring 4 px in while a tab is carried over it.
+            if over == Some(i) {
+                p.dashed(r.inset(4.0), 7.0, tint.unwrap_or(accent), 2.0);
+            }
+        }
+        p.pop_layer();
+        // The row carried, under the pointer, as the page's drag image.
+        if let Some(c) = carry {
+            if let Some(tab) = rows.get(c.panel).and_then(|r| r["tabs"].as_array()).and_then(|l| l.iter().find(|t| t["id"].as_u64() == Some(c.id))) {
+                let b = R::new(c.at.0 - c.grab.0, c.at.1 - c.grab.1, 228.0, t.row);
+                p.push_layer(0.7, None, None);
+                p.round(b, 8.0, t.wash);
+                self.spread_row(p, tab, b);
+                p.pop_layer();
+            }
+        }
+    }
+
+    /// A tab's row in the spread: its icon or letter, and its title.
+    fn spread_row(&self, p: &mut Painter<Part>, tab: &Value, b: R) {
+        let t = self.t;
+        let ic = R::new(b.x + 8.0, b.y + (b.h - 16.0) / 2.0, 16.0, 16.0);
+        let icon = tab["icon"].as_str().filter(|s| !s.is_empty()).and_then(|u| self.images.borrow_mut().get(p.ctx, u));
+        match icon {
+            Some(bmp) => p.image(&bmp, ic, 0.0, 1.0),
+            None => p.text(tab["letter"].as_str().unwrap_or(""), &Style::ui(10.0).align(Align::Center), ic, t.ink),
+        }
+        let title = if on(&tab["blank"]) { "New Tab" } else { tab["title"].as_str().filter(|s| !s.is_empty()).or(tab["url"].as_str()).unwrap_or("") };
+        p.text(title, &Style::ui(t.title), R::new(ic.right() + 8.0, b.y, b.right() - 8.0 - ic.right() - 8.0, b.h), t.ink);
+    }
+}
+
+impl<'a> Frame<'a> {
+    /// #seams (renderSplit): the gaps between Split View's pages, each a
+    /// grip 4 px wider each side with a bar on hover, and a ring round the
+    /// page with the keyboard.
+    fn seams(&self, p: &mut Painter<Part>, out: &mut Out, grips: bool) {
+        let sp = &self.s["split"];
+        if sp.is_null() || self.fullscreen() {
+            return;
+        }
+        let t = self.t;
+        let none = Vec::new();
+        for page in sp["pages"].as_array().unwrap_or(&none).iter().filter(|_| !grips) {
+            if page["id"] == self.s["active"] {
+                let r = rect_of(page);
+                p.outline(r.inset(-2.0), 8.0, t.ink.alpha(t.ink.3 * 0.22), 2.0);
+            }
+        }
+        for (k, s) in sp["seams"].as_array().unwrap_or(&none).iter().enumerate() {
+            let gap = rect_of(s);
+            let upright = on(&s["upright"]);
+            let grip = if upright { R::new(gap.x - 4.0, gap.y, gap.w + 8.0, gap.h) } else { R::new(gap.x, gap.y - 4.0, gap.w, gap.h + 8.0) };
+            // ::before: the frame's colour across the gap, 4 px in at its ends.
+            let fill = if upright { R::new(grip.x + 4.0, grip.y, grip.w - 8.0, grip.h) } else { R::new(grip.x, grip.y + 4.0, grip.w, grip.h - 8.0) };
+            if !grips {
+                p.fill(fill, t.frame);
+                continue;
+            }
+            let k_on = self.fade(&format!("seam:{k}"), if self.hot(&Part::Seam(k)) { 1.0 } else { 0.0 }, 120);
+            if k_on > 0.0 {
+                let (bw, bh) = if upright { (4.0, 32.0) } else { (32.0, 4.0) };
+                let bar = R::new(grip.x + (grip.w - bw) / 2.0, grip.y + (grip.h - bh) / 2.0, bw, bh);
+                p.round(bar, 2.0, rgb(t, 0.18 * k_on));
+            }
+            p.hit(grip, Part::Seam(k));
+            out.capture.push(grip.moved(p.dx, p.dy));
+        }
+    }
+}
+
+impl<'a> Frame<'a> {
+    /// #glance (gotPreview): the page's picture as it last left the screen,
+    /// its title, its host and what is waiting; drawn only.
+    fn glance(&self, p: &mut Painter<Part>, g: &GlanceCard) {
+        let t = self.t;
+        let Some(tab) = self.s["tabs"].as_array().and_then(|l| l.iter().find(|x| x["id"].as_u64() == Some(g.id))) else { return };
+        let pic = if g.picture.is_empty() { None } else { self.images.borrow_mut().get(p.ctx, &g.picture) };
+        let pic_h = if g.picture.is_empty() { 0.0 } else { 161.0 + 1.0 };
+        let h = pic_h + 8.0 + 1.2 * 12.0 + 2.0 + 1.2 * 11.0 + 8.0;
+        let r = R::new(g.at.0, g.at.1, 260.0, h);
+        p.shadow(r, 12.0, 12.0, 40.0, 0.25);
+        p.round(r.inset(-1.0), 13.0, t.hairline);
+        p.round(r, 12.0, t.frame);
+        p.push_layer(1.0, Some((r, 12.0)), None);
+        if pic_h > 0.0 {
+            if let Some(b) = pic {
+                p.cover(&b, R::new(r.x, r.y, 260.0, 161.0));
+            }
+            p.fill(R::new(r.x, r.y + 161.0, 260.0, 1.0), t.hairline);
+        }
+        let title = tab["title"].as_str().filter(|s| !s.is_empty()).or(tab["url"].as_str()).unwrap_or("");
+        let x = r.x + 10.0;
+        let y = r.y + pic_h + 8.0;
+        p.text(title, &Style::ui(12.0).weight(600), R::new(x, y, 240.0, 1.2 * 12.0), t.ink);
+        let url = tab["url"].as_str().unwrap_or("");
+        let host = hostname(url);
+        let host = host.strip_prefix("www.").unwrap_or(&host);
+        let unread = if on(&tab["asleep"]) { None } else { unread_of(tab["title"].as_str().unwrap_or(""), url) };
+        let line = match unread {
+            Some(n) => format!("{host} \u{00B7} {n} unread"),
+            None => host.to_string(),
+        };
+        p.text(&line, &Style::ui(11.0), R::new(x, y + 1.2 * 12.0 + 2.0, 240.0, 1.2 * 11.0), t.muted);
+        p.pop_layer();
+    }
+
+    /// #peek (showPeek): a shut folder's or group's pages beside the column.
+    fn peek(&self, p: &mut Painter<Part>, out: &mut Out, b: &PeekBox) {
+        let t = self.t;
+        let style = Style::ui(t.title);
+        let label = |tab: &Value| tab["title"].as_str().filter(|s| !s.is_empty()).or(tab["url"].as_str()).unwrap_or("").to_string();
+        let widest = b.tabs.iter().map(|tab| p.width(&label(tab), &style)).fold(0.0f32, f32::max);
+        let w = (8.0 + 16.0 + 8.0 + widest + 8.0 + 10.0).clamp(220.0, 300.0);
+        let r = R::new(b.at.0, b.at.1, w, 10.0 + b.tabs.len() as f32 * 30.0);
+        p.shadow(r, 10.0, 12.0, 40.0, 0.25);
+        p.round(r.inset(-1.0), 11.0, t.hairline);
+        p.round(r, 10.0, t.frame);
+        p.hit(r, Part::PeekBox);
+        out.capture.push(r.moved(p.dx, p.dy));
+        for (i, tab) in b.tabs.iter().enumerate() {
+            let row = R::new(r.x + 5.0, r.y + 5.0 + i as f32 * 30.0, r.w - 10.0, 30.0);
+            let k = self.fade(&format!("peek:{i}"), if self.hot(&Part::PeekRow(i)) { 1.0 } else { 0.0 }, 120);
+            if k > 0.0 {
+                p.round(row, 7.0, t.hover.alpha(t.hover.3 * k));
+            }
+            let ic = R::new(row.x + 8.0, row.y + 7.0, 16.0, 16.0);
+            let icon = tab["icon"].as_str().filter(|s| !s.is_empty()).and_then(|u| self.images.borrow_mut().get(p.ctx, u));
+            match icon {
+                Some(bmp) => p.image(&bmp, ic, 0.0, 1.0),
+                None => {
+                    let letter = tab["pin"]["letter"].as_str().filter(|s| !s.is_empty()).or(tab["letter"].as_str()).unwrap_or("");
+                    p.text(letter, &Style::ui(10.0).align(Align::Center), ic, t.ink);
+                }
+            }
+            p.text(&label(tab), &style, R::new(ic.right() + 8.0, row.y, row.right() - 8.0 - ic.right() - 8.0, 30.0), t.ink);
+            p.hit(row, Part::PeekRow(i));
+        }
+    }
+}
+
+impl<'a> Frame<'a> {
+    /// A text box of #bookmarks (28 px, 7 px round, 8 px in), with
+    /// Chromium's focus ring while it has the keyboard.
+    fn bm_box(&self, p: &mut Painter<Part>, e: &Edit, which: Which, r: R, placeholder: &str) {
+        let t = self.t;
+        p.round(r, 7.0, t.ground);
+        p.outline(r, 7.0, t.hairline, 1.0);
+        if self.typing.focus == Some(which) {
+            p.outline(r.inset(-2.0), 9.0, t.ink, 2.0);
+        }
+        let size = t.title;
+        let text = R::new(r.x + 9.0, r.y + (r.h - 1.2 * size) / 2.0, r.w - 18.0, 1.2 * size);
+        self.edit_box(p, e, which, text, size, placeholder, self.holder(), t.ground);
+        p.hit(r, Part::Edit(which));
+    }
+
+    fn bm_pill(&self, p: &mut Painter<Part>, r: R, label: &str, strong: bool, part: Part) {
+        let t = self.t;
+        let (bg, border, ink) = if strong { (t.ink, t.ink, t.ground) } else { (t.ground, t.hairline, t.ink) };
+        p.round(r, r.h / 2.0, bg);
+        p.outline(r, r.h / 2.0, border, 1.0);
+        p.text(label, &Style::ui(12.0).align(Align::Center), r, ink);
+        p.hit(r, part);
+    }
+
+    /// #bookmarks (renderBookmarks): over the card, a plate with the search
+    /// box, New Folder and a door; the card for the page just kept; and the
+    /// list, its folders opened in place.
+    fn bookmarks(&self, p: &mut Painter<Part>, out: &mut Out, b: &Bm) {
+        let t = self.t;
+        let card = rect_of(&self.s["card"]);
+        let accent = Rgba::hex(0x3478f6);
+        p.round(card, 10.0, Rgba(0.0, 0.0, 0.0, 0.18));
+        p.hit(card, Part::BmBox);
+        let pw = 600.0f32.min(card.w * 0.92);
+        let max_h = card.h - 64.0;
+        let head_h = 12.0 + 28.0 + 8.0;
+        let card_h = if b.name.is_some() { 12.0 + 1.2 * 12.0 + 8.0 + 28.0 + 8.0 + 28.0 + 8.0 + 26.4 + 12.0 + 8.0 } else { 0.0 };
+        let rows = bms::rows(&self.s["bookmarks"], &b.open, &b.filter);
+        let note = Style::ui(12.0).wrapped(1.4);
+        let row_h = |p: &Painter<Part>, r: &BmRowKind| match r {
+            BmRowKind::Node { .. } => 32.0,
+            BmRowKind::Empty(_) => 20.0 + 1.4 * 12.0,
+            BmRowKind::Note(text) => 20.0 + p.height(text, &note, pw - 12.0 - 20.0),
+        };
+        let content: f32 = rows.iter().map(|r| row_h(p, r)).sum();
+        let list_h = (4.0 + content + 10.0).max(60.0).min((max_h - head_h - card_h).max(0.0));
+        let plate = R::new(card.x + (card.w - pw) / 2.0, card.y + 32.0, pw, head_h + card_h + list_h);
+        p.shadow(plate, 14.0, 18.0, 60.0, 0.28);
+        p.round(plate.inset(-1.0), 15.0, t.hairline);
+        p.round(plate, 14.0, t.frame);
+        p.hit(plate, Part::BmPlate);
+        p.push_layer(1.0, Some((plate, 14.0)), None);
+        // .bmhead
+        let hy = plate.y + 12.0;
+        let heading = Style::ui(14.0).weight(600);
+        let hw = p.width("Bookmarks", &heading);
+        p.text("Bookmarks", &heading, R::new(plate.x + 16.0, hy, hw + 1.0, 28.0), t.ink);
+        let door = R::new(plate.right() - 12.0 - 26.0, hy + 1.0, 26.0, 26.0);
+        self.door(p, door, "\u{E8BB}", 11.0, Part::BmX, false);
+        let nfw = p.width("New Folder", &Style::ui(12.0)) + 28.0 + 2.0;
+        let nf = R::new(door.x - 8.0 - nfw, hy + (28.0 - 26.4) / 2.0, nfw, 26.4);
+        self.bm_pill(p, nf, "New Folder", false, Part::BmNewFolder);
+        let sx = plate.x + 16.0 + hw + 6.0 + 8.0;
+        self.bm_box(p, &b.search, Which::BmSearch, R::new(sx, hy, nf.x - 8.0 - sx, 28.0), "Search bookmarks");
+        // .bmcard
+        let mut y = plate.y + head_h;
+        if let Some((id, name)) = &b.name {
+            let c = R::new(plate.x + 12.0, y, pw - 24.0, card_h - 8.0);
+            p.round(c, 10.0, t.wash);
+            let found = bms::find(&self.s["bookmarks"], id);
+            let parent = found.as_ref().and_then(|f| f.1.as_ref());
+            let title = match parent {
+                Some(f) => format!("Bookmarked in {}", f["title"].as_str().unwrap_or("")),
+                None => "Bookmarked".to_string(),
+            };
+            let (ix, iw) = (c.x + 12.0, c.w - 24.0);
+            let mut cy = c.y + 12.0;
+            p.text(&title, &Style::ui(12.0).weight(600), R::new(ix, cy, iw, 1.2 * 12.0), t.ink);
+            cy += 1.2 * 12.0 + 8.0;
+            self.bm_box(p, name, Which::BmName, R::new(ix, cy, iw, 28.0), "Name");
+            cy += 28.0 + 8.0;
+            // The folder box (a blumi menu stands in for its `<select>`).
+            let sel = R::new(ix, cy, iw, 28.0);
+            p.round(sel, 7.0, t.ground);
+            p.outline(sel, 7.0, t.hairline, 1.0);
+            let label = parent.and_then(|f| f["title"].as_str()).unwrap_or("Top Level");
+            p.text(label, &Style::ui(t.title), R::new(sel.x + 9.0, sel.y, sel.w - 36.0, 28.0), t.ink);
+            p.text("\u{E70D}", &Style::glyph(8.0), R::new(sel.right() - 24.0, sel.y, 16.0, 28.0), t.ink);
+            p.hit(sel, Part::BmFolderPick);
+            cy += 28.0 + 8.0;
+            let dw = p.width("Done", &Style::ui(12.0)) + 30.0;
+            let rw = p.width("Remove", &Style::ui(12.0)) + 30.0;
+            let done = R::new(c.right() - 12.0 - dw, cy, dw, 26.4);
+            self.bm_pill(p, done, "Done", true, Part::BmDone);
+            self.bm_pill(p, R::new(done.x - 8.0 - rw, cy, rw, 26.4), "Remove", false, Part::BmRemove);
+            y += card_h;
+        }
+        // .bmlist
+        let list = R::new(plate.x, y, pw, list_h);
+        b.room.set((4.0 + content + 10.0 - list_h).max(0.0));
+        let scroll = b.scroll.min(b.room.get());
+        p.hit(list, Part::BmList);
+        p.push_layer(1.0, Some((list, 0.0)), None);
+        let drag = b.drag.as_ref().filter(|d| d.moved);
+        let mut ry = list.y + 4.0 - scroll;
+        for (i, row) in rows.iter().enumerate() {
+            let h = row_h(p, row);
+            let r = R::new(list.x + 6.0, ry, pw - 12.0, h);
+            ry += h;
+            if r.bottom() < list.y || r.y > list.bottom() {
+                continue;
+            }
+            match row {
+                BmRowKind::Note(text) => p.text(text, &note, R::new(r.x + 10.0, r.y + 10.0, r.w - 20.0, h - 20.0), t.muted),
+                BmRowKind::Empty(d) => p.text("Empty", &Style::ui(12.0), R::new(r.x + 28.0 + *d as f32 * 18.0, r.y + 10.0, r.w, 1.4 * 12.0), t.muted),
+                BmRowKind::Node { node, depth, .. } => {
+                    let part = Part::BmRow(i);
+                    let dragged = drag.is_some_and(|d| node["id"].as_str() == Some(d.id.as_str()));
+                    let target = drag.filter(|_| !dragged && self.hot(&part)).map(|d| bms::drop_into(node["url"].is_null(), d.at.1 - r.y, r.h));
+                    let k = self.fade(&format!("bm:{i}"), if self.hot(&part) && drag.is_none() { 1.0 } else { 0.0 }, 120);
+                    if target == Some(true) {
+                        p.round(r, 8.0, t.wash);
+                    } else if k > 0.0 {
+                        p.round(r, 8.0, t.hover.alpha(t.hover.3 * k));
+                    }
+                    self.bm_row(p, node, *depth, r, b);
+                    match target {
+                        Some(true) => p.outline(r, 8.0, accent, 2.0),
+                        Some(false) => {
+                            p.push_layer(1.0, Some((r, 8.0)), None);
+                            p.fill(R::new(r.x, r.y, r.w, 2.0), accent);
+                            p.pop_layer();
+                        }
+                        None => {}
+                    }
+                    p.hit(r.clip(&list), part);
+                }
+            }
+        }
+        p.pop_layer();
+        p.pop_layer();
+        out.capture.push(card.moved(p.dx, p.dy));
+        // The row carried, under the pointer.
+        if let Some(d) = drag {
+            if let Some((node, _, _)) = bms::find(&self.s["bookmarks"], &d.id) {
+                let r = R::new(d.at.0 - d.grab.0, d.at.1 - d.grab.1, pw - 12.0, 32.0);
+                p.push_layer(0.7, None, None);
+                p.round(r, 8.0, t.wash);
+                self.bm_row(p, &node, 0, r, b);
+                p.pop_layer();
+            }
+        }
+    }
+
+    /// A line of the list: a site's icon, name and address, or a folder's
+    /// chevron, glyph, name and how many sites are in it.
+    fn bm_row(&self, p: &mut Painter<Part>, node: &Value, depth: usize, r: R, b: &Bm) {
+        let t = self.t;
+        let x0 = r.x + 10.0 + depth as f32 * 18.0;
+        let title_style = Style::ui(t.title);
+        let host_style = Style::ui(11.0);
+        let (lead, right) = if let Some(url) = node["url"].as_str() {
+            let ic = R::new(x0, r.y + 8.0, 16.0, 16.0);
+            let icon = bms::icon_url(url).and_then(|u| self.images.borrow_mut().get(p.ctx, &u));
+            match icon {
+                Some(bmp) => p.image(&bmp, ic, 0.0, 1.0),
+                None => {
+                    let host = hostname(url);
+                    let letter: String = host.strip_prefix("www.").unwrap_or(&host).chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                    p.text(&letter, &Style::ui(10.0).weight(600).align(Align::Center), ic, t.ink);
+                }
+            }
+            let title = node["title"].as_str().filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| bms::pretty(url));
+            (ic.right() + 8.0, (title, bms::pretty(url)))
+        } else {
+            let id = node["id"].as_str().unwrap_or("");
+            let opened = b.open.contains(id);
+            self.chevron(p, &format!("bm:chev:{id}"), !opened, 9.0, R::new(x0, r.y, 12.0, r.h), t.ink);
+            let gw = p.width("\u{E8B7}", &Style::glyph(14.0));
+            p.text("\u{E8B7}", &Style::glyph(14.0), R::new(x0 + 20.0, r.y, gw, r.h), t.ink);
+            let mut inside = Vec::new();
+            bms::sites(&node["children"], &mut inside);
+            (x0 + 20.0 + gw + 8.0, (node["title"].as_str().unwrap_or("").to_string(), inside.len().to_string()))
+        };
+        let (title, host) = right;
+        let hw = (p.width(&host, &host_style) + 1.0).min(r.w * 0.4);
+        let hx = r.right() - 10.0 - hw;
+        p.text(&host, &host_style, R::new(hx, r.y, hw, r.h), t.muted);
+        p.text(&title, &title_style, R::new(lead, r.y, (hx - 8.0 - lead).max(0.0), r.h), t.ink);
+    }
+}
+
+impl<'a> Frame<'a> {
+    /// #pwcard (renderPasswordCard): at the page's top right, the offer to
+    /// keep a password just sent, or the accounts kept for this sign-in.
+    fn pw_card(&self, p: &mut Painter<Part>, out: &mut Out) {
+        if self.fullscreen() {
+            return;
+        }
+        let t = self.t;
+        let offer = &self.s["pwOffer"];
+        let fill = &self.s["pwFill"];
+        let accounts = fill["accounts"].as_array().filter(|a| !a.is_empty());
+        if offer.is_null() && accounts.is_none() {
+            return;
+        }
+        let card = rect_of(&self.s["card"]);
+        let q_style = Style::ui(12.5).wrapped(1.35);
+        let (w, iw) = (300.0, 300.0 - 28.0);
+        let pill_h = 1.2 * 12.0 + 10.0 + 2.0;
+        let host = |v: &Value| v["host"].as_str().unwrap_or("").to_string();
+        let mut h = 12.0 + 12.0;
+        let q;
+        let acct_h = 16.0 + 1.2 * 12.5;
+        if !offer.is_null() {
+            let user = offer["user"].as_str().unwrap_or("");
+            q = if on(&offer["changed"]) {
+                format!("Update the password for {user} on {}?", host(offer))
+            } else if !user.is_empty() {
+                format!("Save the password for {user} on {}?", host(offer))
+            } else {
+                format!("Save this password for {}?", host(offer))
+            };
+            h += p.height(&q, &q_style, iw) + 8.0 + pill_h;
+        } else {
+            q = format!("Sign in to {}", host(fill));
+            let n = accounts.map(|a| a.len()).unwrap_or(0) as f32;
+            h += p.height(&q, &q_style, iw - 26.0 - 6.0).max(26.0) + n * (8.0 + acct_h);
+        }
+        let r = R::new(card.x + card.w - 10.0 - w, card.y + 10.0, w, h);
+        p.shadow(r, 14.0, 10.0, 34.0, 0.22);
+        p.round(r.inset(-1.0), 15.0, t.hairline);
+        p.round(r, 14.0, t.frame);
+        p.hit(r, Part::PwCard);
+        out.capture.push(r.moved(p.dx, p.dy));
+        let (x, mut y) = (r.x + 14.0, r.y + 12.0);
+        if !offer.is_null() {
+            let qh = p.height(&q, &q_style, iw);
+            p.text(&q, &q_style, R::new(x, y, iw, qh), t.ink);
+            y += qh + 8.0;
+            let changed = on(&offer["changed"]);
+            let keep = if changed { "Update" } else { "Save" };
+            let kw = p.width(keep, &Style::ui(12.0)) + 30.0;
+            self.bm_pill(p, R::new(x, y, kw, pill_h), keep, true, Part::PwKeep);
+            let mut px = x + kw + 8.0;
+            let mut quiet = |p: &mut Painter<Part>, label: &str, part: Part| {
+                let qw = p.width(label, &Style::ui(12.0)) + 14.0;
+                let b = R::new(px, y, qw, pill_h);
+                p.text(label, &Style::ui(12.0).align(Align::Center), b, t.muted);
+                p.hit(b, part);
+                px += qw + 8.0;
+            };
+            quiet(p, "Not now", Part::PwDrop);
+            if !changed {
+                quiet(p, "Never here", Part::PwNever);
+            }
+        } else {
+            let qh = p.height(&q, &q_style, iw - 26.0 - 6.0);
+            let head_h = qh.max(26.0);
+            p.text(&q, &q_style, R::new(x, y + (head_h - qh) / 2.0, iw - 32.0, qh), t.ink);
+            self.door(p, R::new(r.right() - 14.0 - 26.0, y + (head_h - 26.0) / 2.0, 26.0, 26.0), "\u{E8BB}", 11.0, Part::PwX, false);
+            y += head_h;
+            for (i, a) in accounts.into_iter().flatten().enumerate() {
+                y += 8.0;
+                let b = R::new(x, y, iw, acct_h);
+                let k = self.fade(&format!("pw:{i}"), if self.hot(&Part::PwAcct(i)) { 1.0 } else { 0.0 }, 120);
+                p.round(b, 8.0, mix(t.wash, t.hover, k));
+                let kw = p.width("\u{1F511}", &Style::ui(12.0));
+                p.text("\u{1F511}", &Style::ui(12.0), R::new(b.x + 10.0, b.y, kw + 1.0, b.h), t.ink);
+                let name = a.as_str().filter(|s| !s.is_empty()).unwrap_or("(no account name)");
+                p.text(name, &Style::ui(12.5), R::new(b.x + 10.0 + kw + 8.0, b.y, b.w - 28.0 - kw, b.h), t.ink);
+                p.hit(b, Part::PwAcct(i));
+                y += acct_h;
+            }
+        }
     }
 }

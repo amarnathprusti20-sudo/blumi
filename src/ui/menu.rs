@@ -40,6 +40,8 @@ pub enum Act {
     SpaceCard(Option<Value>, bool),
     /// The line at the bottom (an extension with no button page).
     Notice(String),
+    /// Text to the clipboard (a bookmark's address).
+    Copy(String),
 }
 
 /// A row's icon (`.mi-icon`): an image, or the globe when there's none.
@@ -114,6 +116,12 @@ pub enum Done {
     LiveFolder,
     FolderRename(Value),
     GroupRename(Value),
+    /// Bookmarks: a name, an address, a new folder (inside one), and a new
+    /// folder for the card's bookmark to go in.
+    BmTitle(String),
+    BmUrl(String),
+    BmFolder(Option<String>),
+    BmFolderCard(String),
 }
 
 impl Done {
@@ -125,6 +133,11 @@ impl Done {
             Done::LiveFolder => json!({"t": "folderNew", "name": name, "feed": feed.unwrap_or_default()}),
             Done::FolderRename(id) => json!({"t": "folderEdit", "id": id, "name": name}),
             Done::GroupRename(id) => json!({"t": "groupEdit", "group": id, "name": name}),
+            Done::BmTitle(id) => json!({"t": "bmEdit", "id": id, "title": name}),
+            Done::BmUrl(id) => json!({"t": "bmEdit", "id": id, "url": name}),
+            Done::BmFolder(None) => json!({"t": "bmFolder", "name": name}),
+            Done::BmFolder(Some(into)) => json!({"t": "bmFolder", "name": name, "into": into}),
+            Done::BmFolderCard(id) => json!({"t": "bmFolder", "name": name, "card": id}),
         }
     }
 }
@@ -157,7 +170,7 @@ fn s(v: &Value) -> &str {
 }
 
 impl Native {
-    fn tab_of(&self, id: u64) -> Option<&Value> {
+    pub(super) fn tab_of(&self, id: u64) -> Option<&Value> {
         self.s["tabs"].as_array()?.iter().find(|t| t["id"].as_u64() == Some(id))
     }
 
@@ -216,6 +229,9 @@ impl Native {
             Act::SpaceCard(sp, deleting) => self.open_space_card(sp, deleting),
             Act::Notice(text) => self.show_notice(&text),
             Act::SpaceDir(a) => self.space_dir(a),
+            Act::Copy(text) => {
+                crate::clip::set_text(self.hwnd, &text);
+            }
         }
     }
 
@@ -229,6 +245,24 @@ impl Native {
             Part::Folder(id) => self.folder_menu(id.clone(), x, y),
             Part::Head(id) => self.group_menu(id.clone(), x, y),
             Part::Space(id) => self.space_menu(id.clone(), x, y),
+            Part::BmRow(i) => self.bm_menu(*i, x, y),
+            // splitMenu.
+            Part::Seam(_) => {
+                let sp = &self.s["split"];
+                let room = !on(&sp["full"]);
+                let turn = if sp["axis"] == "horizontal" { "Stack Pages" } else { "Pages Side by Side" };
+                let id = self.s["active"].clone();
+                self.show_menu(x, y, vec![
+                    Some(Item::post("Add Page Beside", json!({"t": "splitAdd"}), room)),
+                    Some(Item::post("Add Page Below", json!({"t": "splitAdd", "stacked": true}), room)),
+                    None,
+                    Some(Item::post(turn, json!({"t": "splitTurn"}), true)),
+                    Some(Item::post("Even Out", json!({"t": "splitEven"}), true)),
+                    None,
+                    Some(Item::post("Remove This Page", json!({"t": "splitLeave", "id": id}), true)),
+                    Some(Item::post("Close Split View", json!({"t": "splitEnd"}), true)),
+                ]);
+            }
             Part::Reload => {
                 let a = active(&self.s);
                 if a.is_none_or(|a| on(&a["loading"]) || on(&a["blank"])) {
@@ -583,7 +617,7 @@ impl Native {
 
     /// Whether the folded sidebar is held out by a menu or card.
     pub(super) fn menus_hold(&self) -> bool {
-        self.menu.is_some() || self.ask.is_some() || self.space_card.is_some()
+        self.menu.is_some() || self.ask.is_some() || self.space_card.is_some() || self.spread.is_some() || self.bm.is_some()
     }
 
     pub(super) fn ext_button_press(&mut self, key: &str) {

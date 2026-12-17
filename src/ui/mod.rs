@@ -8,10 +8,12 @@
 #![allow(dead_code)]
 
 pub mod anim;
+pub mod bookmarks;
 pub mod frame;
 pub mod edit;
 pub mod field;
 pub mod gfx;
+pub mod glance;
 pub mod images;
 pub mod cards;
 pub mod menu;
@@ -138,6 +140,48 @@ pub enum Part {
     SpShares,
     SpCancel,
     SpDone,
+    /// #veils: the panel, its head (drags it), its close door, a line and
+    /// its Restore, the lines' box, Hide something…, Restore all.
+    VeilBox,
+    VeilHead,
+    VeilX,
+    VeilRow(usize),
+    VeilRestore(usize),
+    VeilRows,
+    VeilPick,
+    VeilAll,
+    /// #spread: its ground (a click puts it away), a space's panel, its
+    /// name, its list, and a tab's row (tab id, panel).
+    SpreadBox,
+    SpreadPanel(usize),
+    SpreadHead(usize),
+    SpreadList(usize),
+    SpreadRow(u64, usize),
+    /// A Split View seam's grip (its place in S.split.seams).
+    Seam(usize),
+    /// #peek: its box, and a page in it.
+    PeekBox,
+    PeekRow(usize),
+    /// #bookmarks: its ground (a click closes it), the plate, its close
+    /// door, New Folder, a line of the list, the list's box, and the card's
+    /// folder box, Remove and Done.
+    BmBox,
+    BmPlate,
+    BmX,
+    BmNewFolder,
+    BmRow(usize),
+    BmList,
+    BmFolderPick,
+    BmRemove,
+    BmDone,
+    /// #pwcard: the card, Save or Update, Not now, Never here, its door,
+    /// and an account to fill.
+    PwCard,
+    PwKeep,
+    PwDrop,
+    PwNever,
+    PwX,
+    PwAcct(usize),
 }
 
 /// A tab pressed: a click, or a drag once it moves 4 pixels.
@@ -212,6 +256,17 @@ pub struct Native {
     /// The site card's switch, flipped, when (it goes 150 ms later), and
     /// the site as the card showed it (the page reloads meanwhile).
     site_flip: Option<(bool, Instant, Value)>,
+    /// #veils while S.hidden is.
+    veils: Option<cards::Veils>,
+    /// #spread while S.spread is.
+    spread: Option<cards::Spread>,
+    /// A Split View seam held: which.
+    seam: Option<usize>,
+    /// The glance at a tab, and the peek into a shut folder or group.
+    glance: glance::Glance,
+    peek: glance::Peek,
+    /// #bookmarks while S.bookmarks is.
+    bm: Option<bookmarks::Bm>,
     /// Back or Forward pressed (back?) and when: held 450 ms, its list.
     hold: Option<(bool, Instant)>,
     /// That list came: the click that ends the press does nothing.
@@ -283,6 +338,12 @@ impl Native {
             ask: None,
             space_card: None,
             site_flip: None,
+            veils: None,
+            spread: None,
+            seam: None,
+            glance: glance::Glance::default(),
+            peek: glance::Peek::default(),
+            bm: None,
             hold: None,
             held: false,
             notice: None,
@@ -351,6 +412,7 @@ impl Native {
             "closeField" => self.close_field(true, false),
             "rewind" => self.got_rewind(m),
             "notice" => self.show_notice(m["text"].as_str().unwrap_or("")),
+            "preview" => self.got_preview(m),
             // Debug builds: Rename… from the tab's menu (piece 4) for tests.
             "debugRename" if cfg!(debug_assertions) => {
                 if let Some(id) = m["id"].as_u64() {
@@ -401,14 +463,21 @@ impl Native {
 
     /// Still moving: blumi draws again on the next frame.
     pub fn animating(&self) -> bool {
-        self.fx.borrow().busy.get() || self.slide_tw.is_some() || !self.ghosts.is_empty() || !self.moves.is_empty() || self.out.spinning || self.menu.as_ref().is_some_and(menu::Menu::animating) || self.hold.is_some() || self.notice.is_some() || self.site_flip.is_some()
+        self.fx.borrow().busy.get() || self.slide_tw.is_some() || !self.ghosts.is_empty() || !self.moves.is_empty() || self.out.spinning || self.menu.as_ref().is_some_and(menu::Menu::animating) || self.hold.is_some() || self.notice.is_some() || self.site_flip.is_some() || self.glance_waiting() || !self.outbox.is_empty()
     }
 
     /// The pointer's shape over the interface, if not the arrow.
     pub fn cursor(&self) -> Option<windows::core::PCWSTR> {
-        use windows::Win32::UI::WindowsAndMessaging::{IDC_IBEAM, IDC_SIZEWE};
+        use windows::Win32::UI::WindowsAndMessaging::{IDC_IBEAM, IDC_SIZENS, IDC_SIZEWE};
         if self.edit_drag.is_some() || matches!(self.hover, Some(Part::Edit(_))) {
             return Some(IDC_IBEAM);
+        }
+        // A seam: col-resize between pages side by side, row-resize else.
+        if let Some(k) = self.seam.or(match self.hover {
+            Some(Part::Seam(k)) => Some(k),
+            _ => None,
+        }) {
+            return Some(if on(&self.s["split"]["seams"][k]["upright"]) { IDC_SIZEWE } else { IDC_SIZENS });
         }
         (self.grip.is_some() || self.hover == Some(Part::Grip)).then_some(IDC_SIZEWE)
     }
@@ -489,6 +558,10 @@ impl Native {
         if self.notice.as_ref().is_some_and(|n| n.1.elapsed().as_millis() > 1700 + 220) {
             self.notice = None;
         }
+        self.glance_tick();
+        self.veils_sync();
+        self.spread_sync();
+        self.bm_sync();
         self.fx.borrow().busy.set(false);
         let theme = self.theme();
         let (vw, vh) = (w as f32 / scale, h as f32 / scale);
@@ -505,7 +578,7 @@ impl Native {
         let _ = self.gfx.draw(comp, w as u32, h as u32, |ctx: &ID2D1DeviceContext| {
             images.borrow_mut().use_device(ctx);
             let mut p = Painter::new(ctx, text, scale, theme.dark);
-            let f = Frame { s, t: &theme, hover: hover.as_ref(), pressed: pressed.as_ref(), fx, images, view: &view, typing, menu: self.menu.as_ref(), notice: self.notice.as_ref(), w: vw, h: vh };
+            let f = Frame { s, t: &theme, hover: hover.as_ref(), pressed: pressed.as_ref(), fx, images, view: &view, typing, menu: self.menu.as_ref(), notice: self.notice.as_ref(), veils: self.veils.as_ref(), spread: self.spread.as_ref(), glance: self.glance.card.as_ref(), peek: self.peek.shown.as_ref(), bm: self.bm.as_ref(), w: vw, h: vh };
             f.paint(&mut p, &mut out);
             hits = std::mem::take(&mut p.hits);
         });
@@ -580,6 +653,118 @@ impl Native {
     /// page posted them.
     pub fn mouse(&mut self, m: Mouse, p: POINT, scale: f32, keys: u32) -> Vec<Value> {
         let (x, y) = (p.x as f32 / scale, p.y as f32 / scale);
+        // #veils: dragged by its head, wherever the pointer goes meanwhile.
+        if self.veils.as_ref().is_some_and(|v| v.drag.is_some()) {
+            match m {
+                Mouse::Move => {
+                    self.veil_drag(x, y);
+                    return Vec::new();
+                }
+                Mouse::Up(Button::Left) => {
+                    self.veil_drop();
+                    self.pressed = None;
+                    self.dirty = true;
+                    return Vec::new();
+                }
+                _ => {}
+            }
+        }
+        let at = if matches!(m, Mouse::Leave) { None } else { self.part_at(x, y) };
+        // Any press puts the glance away (its capture-phase pointerdown);
+        // the pointer onto something else, the glance's and the peek's
+        // mouseover.
+        if matches!(m, Mouse::Down(_) | Mouse::Double(_)) {
+            self.hide_glance();
+        }
+        if at != self.hover && !matches!(m, Mouse::Wheel(_) | Mouse::HWheel(_)) {
+            self.glance_hover(at.as_ref());
+            self.peek_hover(at.as_ref());
+        }
+        // A Split View seam held: it follows the pointer (splitSeam).
+        if let Some(k) = self.seam {
+            match m {
+                Mouse::Move => {
+                    let seam = &self.s["split"]["seams"][k];
+                    let card = rect_of(&self.s["card"]);
+                    let at = if on(&seam["upright"]) { x - card.x } else { y - card.y };
+                    let mut v = json!({"t": "splitSeam", "lane": seam["lane"], "at": at});
+                    if !seam["index"].is_null() {
+                        v["index"] = seam["index"].clone();
+                    }
+                    return vec![v];
+                }
+                Mouse::Up(Button::Left) | Mouse::Leave => {
+                    self.seam = None;
+                    self.pressed = None;
+                    self.dirty = true;
+                    return Vec::new();
+                }
+                _ => {}
+            }
+        }
+        if let (Mouse::Down(Button::Left) | Mouse::Double(Button::Left), Some(Part::Seam(k))) = (m, &at) {
+            if self.menu.is_some() {
+                self.hide_menu();
+            }
+            self.seam = Some(*k);
+            self.dirty = true;
+            return if matches!(m, Mouse::Double(_)) { vec![json!({"t": "splitEven"})] } else { Vec::new() };
+        }
+        // #bookmarks: a row held, clicked or carried before another or
+        // into a folder.
+        if self.bm.as_ref().is_some_and(|b| b.drag.is_some()) {
+            match m {
+                Mouse::Move => {
+                    self.bm_move(x, y);
+                    if at != self.hover {
+                        self.hover = at;
+                    }
+                    return Vec::new();
+                }
+                Mouse::Up(Button::Left) => {
+                    self.bm_up(at.as_ref(), y, keys);
+                    self.hover = at;
+                    return std::mem::take(&mut self.outbox);
+                }
+                _ => {}
+            }
+        }
+        if let (Mouse::Down(Button::Left), Some(Part::BmRow(i))) = (m, &at) {
+            if self.menu.is_none() {
+                let i = *i;
+                self.bm_down(i, x, y);
+            }
+        }
+        // #spread: a tab row held, clicked or carried to another space.
+        if self.spread.as_ref().is_some_and(|s| s.carry.is_some()) {
+            match m {
+                Mouse::Move => {
+                    self.spread_move(x, y);
+                    if at != self.hover {
+                        self.hover = at;
+                    }
+                    return Vec::new();
+                }
+                Mouse::Up(Button::Left) => {
+                    self.spread_up(at.as_ref());
+                    self.hover = at;
+                    return std::mem::take(&mut self.outbox);
+                }
+                _ => {}
+            }
+        }
+        if matches!(m, Mouse::Down(Button::Left)) && self.menu.is_none() {
+            self.spread_down(at.as_ref(), x, y);
+        }
+        let mut peek = self.veil_hover(at.as_ref());
+        if matches!(m, Mouse::Down(Button::Left) | Mouse::Double(Button::Left)) && at == Some(Part::VeilHead) && self.menu.is_none() {
+            self.veil_grab(x, y);
+        }
+        peek.extend(self.mouse_at(m, x, y, p, keys));
+        peek
+    }
+
+    fn mouse_at(&mut self, m: Mouse, x: f32, y: f32, p: POINT, keys: u32) -> Vec<Value> {
         let at = if matches!(m, Mouse::Leave) { None } else { self.part_at(x, y) };
         if matches!(m, Mouse::Leave) {
             self.hold = None;
@@ -746,6 +931,30 @@ impl Native {
                                 let part = pressed.clone();
                                 self.site_click(&part)
                             }
+                            Part::BmBox | Part::BmX | Part::BmNewFolder | Part::BmFolderPick | Part::BmRemove | Part::BmDone => {
+                                let part = pressed.clone();
+                                self.bm_click(&part, keys)
+                            }
+                            Part::PwKeep => self.post(json!({"t": "pwKeep"})),
+                            Part::PwDrop => self.post(json!({"t": "pwDrop"})),
+                            Part::PwNever => self.post(json!({"t": "pwNever"})),
+                            Part::PwX => self.post(json!({"t": "pwFillAway"})),
+                            Part::PwAcct(i) => {
+                                let a = self.s["pwFill"]["accounts"][*i].clone();
+                                self.post(json!({"t": "pwFillGo", "account": a}));
+                            }
+                            Part::PeekRow(i) => {
+                                let i = *i;
+                                self.peek_click(i)
+                            }
+                            Part::SpreadHead(_) | Part::SpreadBox => {
+                                let part = pressed.clone();
+                                self.spread_click(&part)
+                            }
+                            Part::VeilX | Part::VeilRestore(_) | Part::VeilPick | Part::VeilAll => {
+                                let part = pressed.clone();
+                                self.veil_click(&part)
+                            }
                             Part::SpIcon(_) | Part::SpColour(_) | Part::SpLook(_) | Part::SpSwatch(_) | Part::SpDir | Part::SpGrain | Part::SpStrength(_) | Part::SpDlPick | Part::SpDlClear | Part::SpShares | Part::SpCancel | Part::SpDone => {
                                 let part = pressed.clone();
                                 self.space_click(&part)
@@ -761,6 +970,13 @@ impl Native {
                     Some(Part::Tab(id) | Part::TabX(id) | Part::PinRow(id)) => Some(*id),
                     _ => None,
                 };
+                if let (Some(Part::BmRow(a)), Some(Part::BmRow(b))) = (&self.middle, &at) {
+                    if a == b {
+                        let a = *a;
+                        self.middle = None;
+                        self.bm_middle(a);
+                    }
+                }
                 if let (Some(a), Some(b)) = (tab(&self.middle.take()), tab(&at)) {
                     if a == b {
                         out.push(json!({"t": "close", "id": a}));
@@ -778,9 +994,28 @@ impl Native {
             Mouse::Wheel(d) | Mouse::HWheel(d) => {
                 let by = -(d as f32) / 120.0 * 100.0;
                 let over_card = self.space_card.is_some() && self.part_at(x, y).is_some_and(|p| matches!(p, Part::SpCard | Part::SpIcon(_) | Part::SpColour(_) | Part::SpLook(_) | Part::SpSwatch(_) | Part::SpDir | Part::SpGrain | Part::SpStrength(_) | Part::SpDlPick | Part::SpDlClear | Part::SpShares | Part::SpCancel | Part::SpDone | Part::Edit(field::Which::Space)));
+                let here = self.part_at(x, y);
+                if matches!(here, Some(Part::BmList | Part::BmRow(_))) {
+                    if matches!(m, Mouse::Wheel(_)) {
+                        self.bm_wheel(by);
+                    }
+                    out.append(&mut self.outbox);
+                    return out;
+                }
+                if here.as_ref().is_some_and(cards::is_spread) {
+                    self.spread_wheel(here.as_ref(), by, matches!(m, Mouse::HWheel(_)));
+                    self.dirty = true;
+                    out.append(&mut self.outbox);
+                    return out;
+                }
+                let over_veils = self.part_at(x, y).is_some_and(|p| matches!(p, Part::VeilRows | Part::VeilRow(_) | Part::VeilRestore(_)));
                 if over_card {
                     if matches!(m, Mouse::Wheel(_)) {
                         self.space_wheel(by);
+                    }
+                } else if over_veils {
+                    if matches!(m, Mouse::Wheel(_)) {
+                        self.veil_wheel(by);
                     }
                 } else if let Some((r, _)) = self.out.list.filter(|(r, _)| r.contains(x, y)) {
                     let _ = r;

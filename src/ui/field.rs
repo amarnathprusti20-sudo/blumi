@@ -38,6 +38,9 @@ pub enum Which {
     Ask2,
     /// The space card's name.
     Space,
+    /// The bookmarks list's search, and its card's name.
+    BmSearch,
+    BmName,
 }
 
 pub const PLACEHOLDER_ADDRESS: &str = "Enter a web address";
@@ -211,7 +214,7 @@ impl Native {
         match w {
             Which::Blank => self.blank.as_mut(),
             Which::Field => self.field.as_mut(),
-            Which::Rename | Which::Ask | Which::Ask2 | Which::Space => None,
+            Which::Rename | Which::Ask | Which::Ask2 | Which::Space | Which::BmSearch | Which::BmName => None,
         }
     }
 
@@ -223,6 +226,8 @@ impl Native {
             Which::Ask => self.ask.as_ref().map(|a| &a.name),
             Which::Ask2 => self.ask.as_ref().and_then(|a| a.extra.as_ref()),
             Which::Space => self.space_card.as_ref().and_then(|c| c.name.as_ref()),
+            Which::BmSearch => self.bm.as_ref().map(|b| &b.search),
+            Which::BmName => self.bm.as_ref().and_then(|b| b.name.as_ref().map(|n| &n.1)),
         }
     }
 
@@ -230,7 +235,7 @@ impl Native {
     /// its focus; RichEdit shows its caret only while the window has it.
     pub(super) fn focus_edit(&mut self, w: Option<Which>) {
         self.focus = w;
-        for x in [Which::Blank, Which::Field, Which::Rename, Which::Ask, Which::Ask2, Which::Space] {
+        for x in [Which::Blank, Which::Field, Which::Rename, Which::Ask, Which::Ask2, Which::Space, Which::BmSearch, Which::BmName] {
             let on = self.win_focus && w == Some(x);
             if let Some(e) = self.edit_of(x) {
                 e.focus(on);
@@ -243,6 +248,9 @@ impl Native {
     /// The window got or lost the keyboard: the page's blur when it goes.
     pub fn window_focus(&mut self, on: bool) {
         self.win_focus = on;
+        if !on {
+            self.hide_glance(); // its blur
+        }
         // Leaving, the page's blur: the boxes that close on it close. The
         // others keep their place and have the keyboard back on return.
         let closes = match self.focus {
@@ -677,6 +685,7 @@ impl Native {
                 let taken = match which {
                     Which::Rename => self.rename_key(msg, w.0, l),
                     Which::Ask | Which::Ask2 | Which::Space => self.ask_key(which, msg, w.0, l),
+                    Which::BmSearch | Which::BmName => self.bm_key(which, msg, w.0, l),
                     _ => self.field_key(which, msg, w.0, l),
                 };
                 self.dirty = true;

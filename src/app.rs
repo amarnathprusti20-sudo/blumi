@@ -6062,6 +6062,26 @@ impl App {
             self.settle();
             return;
         }
+        if v["t"] == "pwTest" {
+            // The password card without a real sign-in: a dummy offer (no
+            // password kept) or accounts to fill, on the front tab.
+            let offer = v["offer"].as_array().map(|o| (o[0].as_str().unwrap_or("").to_string(), o[1].as_str().unwrap_or("").to_string(), String::new(), o[2].as_bool().unwrap_or(false)));
+            let fill: Vec<String> = v["fill"].as_array().map(|l| l.iter().filter_map(|a| a.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            let a = self.active;
+            if let Some(t) = self.tab_mut(a) {
+                t.pw_offer = offer;
+                t.pw_fill = fill;
+            }
+            self.ui_dirty = true;
+            self.settle();
+            return;
+        }
+        if v["t"] == "hidden" {
+            // Ctrl+Shift+U, which a posted key can't press.
+            self.command(Command::Hidden);
+            self.settle();
+            return;
+        }
         if v["t"] == "native" {
             // A message for the interface, as blumi would post it.
             self.post_ui(v["m"].clone());

@@ -270,6 +270,259 @@ impl Native {
     }
 }
 
+// ---- #veils (renderVeils): what is hidden on this site
+
+/// The panel as renderVeils keeps it: where it stands (ui.veilsAt), a drag
+/// from its head (ui.veilDrag), how far its rows scrolled and can, and the
+/// line the pointer rests on (each line's mouseenter peeks).
+pub struct Veils {
+    pub at: (f32, f32),
+    pub drag: Option<(f32, f32)>,
+    pub scroll: f32,
+    pub room: Cell<f32>,
+    /// The panel's box as last drawn, for the pointer.
+    pub boxed: Cell<Option<super::paint::R>>,
+    inside: bool,
+    row: Option<usize>,
+}
+
+/// The row a part of the panel belongs to, and whether it is the panel's.
+fn veil_part(p: Option<&Part>) -> (bool, Option<usize>) {
+    match p {
+        Some(Part::VeilRow(i) | Part::VeilRestore(i)) => (true, Some(*i)),
+        Some(Part::VeilBox | Part::VeilHead | Part::VeilX | Part::VeilPick | Part::VeilAll | Part::VeilRows) => (true, None),
+        _ => (false, None),
+    }
+}
+
+pub fn is_veil(p: &Part) -> bool {
+    veil_part(Some(p)).0
+}
+
+impl Native {
+    /// Shown while S.hidden is and the window isn't full screen; where it
+    /// first stands: the card's top corner on the side the list is.
+    pub(super) fn veils_sync(&mut self) {
+        let h = &self.s["hidden"];
+        if h.is_null() || super::on(&self.s["fullscreen"]) {
+            self.veils = None;
+            return;
+        }
+        if self.veils.is_none() {
+            let card = super::rect_of(&self.s["card"]);
+            let left = h["left"].as_bool().unwrap_or(false);
+            let x = if left { card.x + 14.0 } else { card.x + card.w - 380.0 - 14.0 };
+            self.veils = Some(Veils { at: (x, card.y + 14.0), drag: None, scroll: 0.0, room: Cell::new(0.0), boxed: Cell::new(None), inside: false, row: None });
+        }
+    }
+
+    fn veil_selector(&self, i: usize) -> Option<Value> {
+        let s = &self.s["hidden"]["veils"][i]["selector"];
+        (!s.is_null()).then(|| s.clone())
+    }
+
+    /// The pointer now on `at`: a line entered peeks at what it hid; off
+    /// the panel, nothing is peeked at (its mouseleave).
+    pub(super) fn veil_hover(&mut self, at: Option<&Part>) -> Vec<Value> {
+        let mut out = Vec::new();
+        let (inside, row) = veil_part(at);
+        let sel = row.and_then(|i| self.veil_selector(i));
+        let Some(v) = self.veils.as_mut() else { return out };
+        if inside && row.is_some() && row != v.row {
+            v.row = row;
+            v.inside = true;
+            if let Some(sel) = sel {
+                out.push(json!({"t": "veilPeek", "selector": sel}));
+            }
+            return out;
+        }
+        if inside {
+            v.inside = true;
+            v.row = row;
+        } else {
+            if v.inside {
+                out.push(json!({"t": "veilUnpeek"}));
+            }
+            v.inside = false;
+            v.row = None;
+        }
+        out
+    }
+
+    /// Its head pressed: dragged from there.
+    pub(super) fn veil_grab(&mut self, x: f32, y: f32) {
+        if let Some(v) = self.veils.as_mut() {
+            v.drag = Some((x - v.at.0, y - v.at.1));
+        }
+    }
+
+    /// The pointer moved while the head is held: the panel follows it.
+    pub(super) fn veil_drag(&mut self, x: f32, y: f32) -> bool {
+        match self.veils.as_mut() {
+            Some(Veils { drag: Some((dx, dy)), at, .. }) => {
+                *at = (x - *dx, y - *dy);
+                self.dirty = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Let go: it stays where it is.
+    pub(super) fn veil_drop(&mut self) -> bool {
+        self.veils.as_mut().and_then(|v| v.drag.take()).is_some()
+    }
+
+    pub(super) fn veil_click(&mut self, part: &Part) {
+        match part {
+            Part::VeilX => self.post(json!({"t": "reviewClose"})),
+            Part::VeilRestore(i) => {
+                if let Some(sel) = self.veil_selector(*i) {
+                    self.post(json!({"t": "veilRestore", "selector": sel}));
+                }
+            }
+            Part::VeilPick => self.post(json!({"t": "hideStart"})),
+            Part::VeilAll => self.post(json!({"t": "veilRestoreAll"})),
+            _ => {}
+        }
+    }
+
+    pub(super) fn veil_wheel(&mut self, by: f32) {
+        if let Some(v) = self.veils.as_mut() {
+            v.scroll = (v.scroll + by).clamp(0.0, v.room.get());
+            self.dirty = true;
+        }
+    }
+}
+
+// ---- #spread (renderSpread): every space's tabs side by side
+
+/// A tab row pressed in the spread: a click, or carried to another space's
+/// panel once it moves 4 pixels (the page's drag and drop).
+pub struct Carry {
+    pub id: u64,
+    pub panel: usize,
+    pub from: (f32, f32),
+    pub at: (f32, f32),
+    pub moved: bool,
+    /// Where in its row it was taken.
+    pub grab: (f32, f32),
+    /// Pinned, private and blank tabs don't move between spaces.
+    pub can: bool,
+}
+
+/// The spread while S.spread is: how far it scrolled sideways and each
+/// panel's list down (and how far they can), and a row being carried.
+#[derive(Default)]
+pub struct Spread {
+    pub x: f32,
+    pub room_x: Cell<f32>,
+    pub lists: std::collections::HashMap<usize, f32>,
+    pub rooms: std::cell::RefCell<std::collections::HashMap<usize, f32>>,
+    pub carry: Option<Carry>,
+}
+
+/// The panel a part of the spread is in.
+pub fn spread_panel(p: Option<&Part>) -> Option<usize> {
+    match p {
+        Some(Part::SpreadPanel(i) | Part::SpreadHead(i) | Part::SpreadList(i) | Part::SpreadRow(_, i)) => Some(*i),
+        _ => None,
+    }
+}
+
+pub fn is_spread(p: &Part) -> bool {
+    *p == Part::SpreadBox || spread_panel(Some(p)).is_some()
+}
+
+impl Native {
+    pub(super) fn spread_sync(&mut self) {
+        if self.s["spread"].is_array() && !super::on(&self.s["fullscreen"]) {
+            self.spread.get_or_insert_with(Spread::default);
+        } else {
+            self.spread = None;
+        }
+    }
+
+    fn spread_space(&self, i: usize) -> Option<Value> {
+        let s = &self.s["spread"][i]["space"];
+        (!s.is_null()).then(|| s.clone())
+    }
+
+    fn spread_tab(&self, id: u64, i: usize) -> Option<&Value> {
+        self.s["spread"][i]["tabs"].as_array()?.iter().find(|t| t["id"].as_u64() == Some(id))
+    }
+
+    /// A press in the spread: on a row, it may be carried.
+    pub(super) fn spread_down(&mut self, at: Option<&Part>, x: f32, y: f32) {
+        if let Some(Part::SpreadRow(id, i)) = at {
+            let grab = self.rect_of_part(&Part::SpreadRow(*id, *i)).map(|r| (x - r.x, y - r.y)).unwrap_or((20.0, 14.0));
+            let can = self.spread_tab(*id, *i).is_some_and(|t| !super::on(&t["pin"]) && !super::on(&t["private"]) && !super::on(&t["blank"]));
+            if let Some(sp) = self.spread.as_mut() {
+                sp.carry = Some(Carry { id: *id, panel: *i, from: (x, y), at: (x, y), moved: false, grab, can });
+            }
+        }
+    }
+
+    /// The pointer moved with a row held: past 4 pixels it is carried.
+    pub(super) fn spread_move(&mut self, x: f32, y: f32) -> bool {
+        let Some(c) = self.spread.as_mut().and_then(|s| s.carry.as_mut()) else { return false };
+        c.at = (x, y);
+        if c.can && !c.moved && ((x - c.from.0).abs() >= 4.0 || (y - c.from.1).abs() >= 4.0) {
+            c.moved = true;
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// Let go of a row: carried onto a panel, the tab moves to its space;
+    /// else, let go where it was pressed, it is gone to.
+    pub(super) fn spread_up(&mut self, at: Option<&Part>) -> bool {
+        let Some(c) = self.spread.as_mut().and_then(|s| s.carry.take()) else { return false };
+        self.pressed = None;
+        self.dirty = true;
+        if c.moved {
+            if let Some(space) = spread_panel(at).and_then(|j| self.spread_space(j)) {
+                self.post(json!({"t": "toSpace", "id": c.id, "space": space}));
+            }
+        } else if at == Some(&Part::SpreadRow(c.id, c.panel)) {
+            self.post(json!({"t": "spreadGo", "id": c.id}));
+        }
+        true
+    }
+
+    pub(super) fn spread_click(&mut self, part: &Part) {
+        match part {
+            Part::SpreadHead(i) => {
+                if let Some(id) = self.spread_space(*i) {
+                    self.post(json!({"t": "spaceGo", "id": id}));
+                    self.post(json!({"t": "spread", "on": false}));
+                }
+            }
+            Part::SpreadBox => self.post(json!({"t": "spread", "on": false})),
+            _ => {}
+        }
+    }
+
+    /// The wheel over the spread: a panel's list if it can scroll, else
+    /// the panels sideways.
+    pub(super) fn spread_wheel(&mut self, at: Option<&Part>, by: f32, sideways: bool) {
+        let Some(sp) = self.spread.as_mut() else { return };
+        let list = match at {
+            Some(Part::SpreadList(i) | Part::SpreadRow(_, i)) if !sideways => Some(*i),
+            _ => None,
+        };
+        let room = list.and_then(|i| sp.rooms.borrow().get(&i).copied()).unwrap_or(0.0);
+        match list {
+            Some(i) if room > 0.0 => {
+                let v = sp.lists.entry(i).or_insert(0.0);
+                *v = (*v + by).clamp(0.0, room);
+            }
+            _ => sp.x = (sp.x + by).clamp(0.0, sp.room_x.get()),
+        }
+        self.dirty = true;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

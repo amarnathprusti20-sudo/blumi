@@ -166,6 +166,19 @@ impl<'a, K: Clone> Painter<'a, K> {
         }
     }
 
+    /// A dashed `width` line inside `r` (CSS `outline: dashed`): dashes
+    /// and gaps three widths long, as Chromium draws them.
+    pub fn dashed(&self, r: R, radius: f32, c: Rgba, width: f32) {
+        use windows::Win32::Graphics::Direct2D::{D2D1_DASH_STYLE_CUSTOM, D2D1_STROKE_STYLE_PROPERTIES};
+        let Some(b) = self.brush(c) else { return };
+        let Ok(factory) = (unsafe { self.ctx.GetFactory() }) else { return };
+        let props = D2D1_STROKE_STYLE_PROPERTIES { dashStyle: D2D1_DASH_STYLE_CUSTOM, ..Default::default() };
+        let style = unsafe { factory.CreateStrokeStyle(&props, Some(&[3.0, 3.0])) }.ok();
+        let half = width / 2.0;
+        let rr = self.rounded(r.inset(half), (radius - half).max(0.0));
+        unsafe { self.ctx.DrawRoundedRectangle(&rr, &b, width * self.scale, style.as_ref()) };
+    }
+
     /// Make `r` see-through (rounded), whatever was drawn there: the page's
     /// card in the frame.
     pub fn clear_round(&self, r: R, radius: f32) {
@@ -317,6 +330,20 @@ impl<'a, K: Clone> Painter<'a, K> {
         if radius > 0.0 {
             self.pop_layer();
         }
+    }
+
+    /// `bmp` filling `r`, cut to fit (CSS `object-fit: cover;
+    /// object-position: top`).
+    pub fn cover(&self, bmp: &ID2D1Bitmap1, r: R) {
+        let size = unsafe { bmp.GetPixelSize() };
+        if size.width == 0 || size.height == 0 || r.w <= 0.0 || r.h <= 0.0 {
+            return;
+        }
+        let (bw, bh) = (size.width as f32, size.height as f32);
+        let k = (r.w / bw).max(r.h / bh);
+        let (sw, sh) = (r.w / k, r.h / k);
+        let src = D2D_RECT_F { left: (bw - sw) / 2.0, top: 0.0, right: (bw + sw) / 2.0, bottom: sh };
+        unsafe { self.ctx.DrawBitmap(bmp, Some(&self.px(r)), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, Some(&src), None) };
     }
 
     /// The loading ring (app.js RING): an arc of 78% of a circle of radius

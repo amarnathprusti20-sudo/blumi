@@ -116,6 +116,11 @@ impl Images {
         b
     }
 
+    /// Forget the picture at `url` (a page's, big and seen once).
+    pub fn drop_url(&mut self, url: &str) {
+        self.cache.remove(url);
+    }
+
     fn decode(&self, ctx: &ID2D1DeviceContext, bytes: &[u8]) -> Result<ID2D1Bitmap1> {
         let wic = self.wic.as_ref().ok_or_else(|| windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL))?;
         unsafe {
