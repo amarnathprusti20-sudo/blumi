@@ -33,6 +33,11 @@ pub enum Which {
     Blank,
     Field,
     Rename,
+    /// askText's boxes: the name, and a live folder's feed.
+    Ask,
+    Ask2,
+    /// The space card's name.
+    Space,
 }
 
 pub const PLACEHOLDER_ADDRESS: &str = "Enter a web address";
@@ -148,6 +153,10 @@ pub struct Typing<'a> {
     pub blank: Option<&'a Field>,
     pub field: Option<&'a Field>,
     pub rename: Option<&'a Rename>,
+    pub ask: Option<&'a super::menu::AskCard>,
+    pub space: Option<&'a super::cards::SpaceCard>,
+    /// The site card's switch as flipped, till the card goes.
+    pub site_flip: Option<(bool, &'a serde_json::Value)>,
     pub focus: Option<Which>,
     pub caret: bool,
 }
@@ -182,11 +191,11 @@ fn key_down(vk: i32) -> bool {
 }
 
 impl Native {
-    fn post(&mut self, v: Value) {
+    pub(super) fn post(&mut self, v: Value) {
         self.outbox.push(v);
     }
 
-    fn new_edit(&self) -> Option<Edit> {
+    pub(super) fn new_edit(&self) -> Option<Edit> {
         // Its look comes with the first drawing.
         Edit::new(self.hwnd, Look { family: self.text.ui_family(), px: 13.0, weight: 400, ink: [0, 0, 0], sel: [200, 200, 200], ground: [255, 255, 255] })
     }
@@ -202,7 +211,7 @@ impl Native {
         match w {
             Which::Blank => self.blank.as_mut(),
             Which::Field => self.field.as_mut(),
-            Which::Rename => None,
+            Which::Rename | Which::Ask | Which::Ask2 | Which::Space => None,
         }
     }
 
@@ -211,14 +220,17 @@ impl Native {
             Which::Blank => self.blank.as_ref().map(|f| &f.edit),
             Which::Field => self.field.as_ref().map(|f| &f.edit),
             Which::Rename => self.rename.as_ref().map(|r| &r.edit),
+            Which::Ask => self.ask.as_ref().map(|a| &a.name),
+            Which::Ask2 => self.ask.as_ref().and_then(|a| a.extra.as_ref()),
+            Which::Space => self.space_card.as_ref().and_then(|c| c.name.as_ref()),
         }
     }
 
     /// Keyboard focus to a text box (or away from all), as the page moved
     /// its focus; RichEdit shows its caret only while the window has it.
-    fn focus_edit(&mut self, w: Option<Which>) {
+    pub(super) fn focus_edit(&mut self, w: Option<Which>) {
         self.focus = w;
-        for x in [Which::Blank, Which::Field, Which::Rename] {
+        for x in [Which::Blank, Which::Field, Which::Rename, Which::Ask, Which::Ask2, Which::Space] {
             let on = self.win_focus && w == Some(x);
             if let Some(e) = self.edit_of(x) {
                 e.focus(on);
@@ -619,6 +631,21 @@ impl Native {
     }
 
     /// The rename box's keys: Enter keeps, Esc doesn't.
+    /// askText's boxes: Enter is Done, Esc is Cancel.
+    fn ask_key(&mut self, which: Which, msg: u32, vk: usize, l: LPARAM) -> bool {
+        if msg == WM_KEYDOWN && vk == VK_RETURN {
+            if which == Which::Space { self.space_done(true) } else { self.ask_done(true) }
+        } else if msg == WM_KEYDOWN && vk == VK_ESCAPE {
+            if which == Which::Space { self.space_done(false) } else { self.ask_done(false) }
+        } else if !(msg == WM_KEYDOWN && vk == VK_TAB) {
+            if let Some(e) = self.edit_of(which) {
+                e.send(msg, WPARAM(vk), l);
+            }
+            self.dirty = true;
+        }
+        true
+    }
+
     fn rename_key(&mut self, msg: u32, vk: usize, l: LPARAM) -> bool {
         let Some(r) = &self.rename else { return false };
         if msg == WM_KEYDOWN && vk == VK_RETURN {
@@ -647,7 +674,11 @@ impl Native {
         };
         match msg {
             WM_KEYDOWN | WM_KEYUP => {
-                let taken = if which == Which::Rename { self.rename_key(msg, w.0, l) } else { self.field_key(which, msg, w.0, l) };
+                let taken = match which {
+                    Which::Rename => self.rename_key(msg, w.0, l),
+                    Which::Ask | Which::Ask2 | Which::Space => self.ask_key(which, msg, w.0, l),
+                    _ => self.field_key(which, msg, w.0, l),
+                };
                 self.dirty = true;
                 taken.then_some(LRESULT(0))
             }
@@ -658,7 +689,7 @@ impl Native {
                 }
                 let e = self.edit_of(which)?;
                 let r = e.send(msg, w, l);
-                if which != Which::Rename {
+                if matches!(which, Which::Blank | Which::Field) {
                     // Ctrl+Backspace's character deletes too.
                     self.after_input(which, w.0 == 0x7F || w.0 == 0x08);
                 }
@@ -669,7 +700,7 @@ impl Native {
                 // The IME's messages.
                 let e = self.edit_of(which)?;
                 let r = e.send(msg, w, l);
-                if which != Which::Rename {
+                if matches!(which, Which::Blank | Which::Field) {
                     self.after_input(which, false);
                 }
                 self.dirty = true;
@@ -765,7 +796,7 @@ impl Native {
         if down {
             match at {
                 // Rows of a list keep the focus where it is (preventDefault).
-                Some(Part::Sugg(_) | Part::Line | Part::Cover) => {}
+                Some(Part::Sugg(_) | Part::Line | Part::Cover | Part::SiteCard | Part::SiteCopy | Part::SiteBlock) => {}
                 Some(Part::Edit(_)) => return true,
                 _ => self.blur(),
             }

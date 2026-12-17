@@ -13,6 +13,8 @@ use super::{
     edit::Edit,
     field::{Field, Kind, Rename, Row, Typing, Which},
     images::Images,
+    cards::SpaceCard,
+    menu::{self as menus, AskCard, Icon, Menu},
     num, on, pref,
     paint::{Painter, R},
     rect_of,
@@ -88,6 +90,8 @@ pub struct Frame<'a> {
     pub images: &'a RefCell<Images>,
     pub view: &'a View,
     pub typing: Typing<'a>,
+    pub menu: Option<&'a Menu>,
+    pub notice: Option<&'a (String, std::time::Instant)>,
     /// The window in CSS pixels.
     pub w: f32,
     pub h: f32,
@@ -172,7 +176,24 @@ impl<'a> Frame<'a> {
             self.strip(p, out, frame);
         }
         self.float(p, out);
+        // Over the page, in CSS's z-index order: the chip and the look
+        // (6), the hint and the notice (7), the list under a field (9).
+        self.chip(p, out);
+        self.look(p, out);
+        self.hint(p);
+        self.notice(p);
         self.pop(p, out);
+        if let Some(c) = self.typing.ask {
+            self.ask_card(p, out, c);
+        }
+        if let Some(c) = self.typing.space {
+            self.space_card(p, out, c);
+        }
+        // Menus over everything: the space card's direction menu stands in
+        // for its `<select>`, whose list Chromium drew over the page.
+        if let Some(m) = self.menu {
+            self.menu(p, m);
+        }
     }
 
     // ---- doors
@@ -1204,7 +1225,22 @@ impl<'a> Frame<'a> {
         let Some(f) = self.typing.field.filter(|f| matches!(f.kind, Kind::Inline | Kind::Line)) else { return };
         let Some(a) = out.anchor else { return };
         if f.rows().is_empty() && f.note().is_none() {
-            // The site card stands here before anything is typed: piece 4.
+            // The site card stands here before anything is typed.
+            let text = f.edit.text();
+            let edit = active(self.s).and_then(|a| a["edit"].as_str()).unwrap_or("");
+            let shown = (text.is_empty() || text == edit) && !self.s["site"].is_null() && active(self.s).is_some();
+            if shown || self.typing.site_flip.is_some() {
+                let k = pop_in(self.fx, f.pop_born);
+                let x = a.x.min(self.w - 240.0 - 8.0);
+                let y = a.bottom() + 6.0;
+                let origin = windows_numerics::Vector2 { X: x * p.scale, Y: y * p.scale };
+                let s = 0.97 + 0.03 * k;
+                p.push_layer(k, None, None);
+                let mut drawn = None;
+                p.transformed(windows_numerics::Matrix3x2::scale_around(s, s, origin), |p| drawn = Some(self.site_card(p, x, y)));
+                p.pop_layer();
+                out.pop = drawn;
+            }
             return;
         }
         let w = a.w.max(360.0);
@@ -1248,5 +1284,689 @@ impl<'a> Frame<'a> {
         out.anchor = Some(r.moved(p.dx, p.dy));
         let inner = R::new(r.x + 10.0, r.y, (r.w - 20.0).max(0.0), r.h);
         self.edit_box(p, &f.edit, Which::Field, inner, t.title, f.placeholder, self.holder(), t.ground);
+    }
+}
+
+// ---- menus and cards (Milestone 8, piece 4)
+
+impl<'a> Frame<'a> {
+    /// #menu: rows (`.mi`), separators, icons and keys; it pops in from
+    /// its top-left corner.
+    fn menu(&self, p: &mut Painter<Part>, m: &Menu) {
+        let t = self.t;
+        let r = m.rect();
+        let k = pop_in(self.fx, m.born);
+        let origin = windows_numerics::Vector2 { X: r.x * p.scale, Y: r.y * p.scale };
+        let s = 0.97 + 0.03 * k;
+        p.push_layer(k, None, None);
+        p.transformed(windows_numerics::Matrix3x2::scale_around(s, s, origin), |p| {
+            p.shadow(r, 10.0, 10.0, 30.0, 0.16);
+            p.round(r, 10.0, t.ground);
+            p.outline(r, 10.0, t.hairline, 1.0);
+            // A press on the menu but not on a row it can act on stays in it.
+            p.hit(r, Part::MenuBox);
+            for (i, it) in m.items.iter().enumerate() {
+                let row = m.row(i);
+                let Some(it) = it else {
+                    p.fill(R::new(row.x + 6.0, row.y + 4.0, row.w - 12.0, 1.0), t.hairline);
+                    continue;
+                };
+                let part = Part::Menu(i);
+                let a = if it.on { 1.0 } else { 0.4 };
+                if it.on {
+                    let h = self.fade(&format!("mi:{i}"), if self.hot(&part) { 1.0 } else { 0.0 }, 120);
+                    p.round(row, 6.0, Rgba(t.wash.0, t.wash.1, t.wash.2, t.wash.3 * h));
+                }
+                let mut x = row.x + 10.0;
+                if let Some(icon) = &it.icon {
+                    let b = R::new(x, row.y + (row.h - 16.0) / 2.0, 16.0, 16.0);
+                    let img = match icon {
+                        Icon::Image(src) => self.images.borrow_mut().get(p.ctx, src),
+                        Icon::Globe => None,
+                    };
+                    match img {
+                        Some(bmp) => p.image(&bmp, b, 3.0, a),
+                        None => p.text("\u{E774}", &Style::glyph(12.0), b, t.muted.alpha(a)),
+                    }
+                    x += 16.0 + 8.0;
+                }
+                let right = row.right() - 10.0;
+                let kw = if it.keys.is_empty() { 0.0 } else { p.width(&it.keys, &Style::ui(12.0)) };
+                let lw = (right - x - if kw > 0.0 { kw + 32.0 } else { 0.0 }).max(0.0);
+                p.text(&it.label, &Style::ui(13.0), R::new(x, row.y, lw, row.h), t.ink.alpha(a));
+                if kw > 0.0 {
+                    p.text(&it.keys, &Style::ui(12.0), R::new(right - kw, row.y, kw + 1.0, row.h), t.ink.alpha(a * 0.55));
+                }
+                if it.on {
+                    p.hit(row, part);
+                }
+            }
+        });
+        p.pop_layer();
+        let _ = menus::PAD;
+    }
+
+    /// askText's card (#spacecard): title, the box (two for a live
+    /// folder), Cancel and Done.
+    fn ask_card(&self, p: &mut Painter<Part>, out: &mut Out, c: &AskCard) {
+        let t = self.t;
+        let w = 320.0;
+        let box_h = 1.2 * 14.0 + 14.0 + 2.0;
+        let pill_h = 1.2 * 12.0 + 10.0 + 2.0;
+        let boxes = if c.extra.is_some() { 2.0 } else { 1.0 };
+        let h = 16.0 + 1.2 * 14.0 + (10.0 + box_h) * boxes + 10.0 + 4.0 + pill_h + 16.0;
+        let r = R::new(((self.w - w) / 2.0).round(), (self.h * 0.12).round(), w, h);
+        let k = pop_in(self.fx, c.born);
+        p.push_layer(k, None, None);
+        p.shadow(r, 14.0, 18.0, 60.0, 0.28);
+        p.round(r, 14.0, t.frame);
+        p.outline(r.inset(-1.0), 15.0, t.hairline, 1.0);
+        p.hit(r, Part::AskCard);
+        out.capture.push(r.moved(p.dx, p.dy));
+        let mut y = r.y + 16.0;
+        let inner = r.x + 16.0;
+        let iw = w - 32.0;
+        p.text(&c.ask.title, &Style::ui(14.0).weight(600), R::new(inner, y, iw, 1.2 * 14.0), t.ink);
+        y += 1.2 * 14.0 + 10.0;
+        let fields = [(Some(&c.name), Which::Ask, c.ask.placeholder.as_str()), (c.extra.as_ref(), Which::Ask2, c.ask.second.as_deref().unwrap_or(""))];
+        for (e, which, holder) in fields {
+            let Some(e) = e else { continue };
+            let b = R::new(inner, y, iw, box_h);
+            let focused = self.typing.focus == Some(which);
+            p.outline(b, 8.0, if focused { t.ink.alpha(0.35) } else { t.hairline }, 1.0);
+            let text = R::new(b.x + 10.0, b.y + 8.0, b.w - 20.0, 1.2 * 14.0);
+            self.edit_box(p, e, which, text, 14.0, holder, self.holder(), t.frame);
+            p.hit(b, Part::Edit(which));
+            y += box_h + 10.0;
+        }
+        y += 4.0;
+        // The pills, at the right: Cancel, then Done.
+        let pw = |s: &str| p.width(s, &Style::ui(12.0)) + 28.0 + 2.0;
+        let (dw, cw) = (pw("Done"), pw("Cancel"));
+        let done = R::new(r.right() - 16.0 - dw, y, dw, pill_h);
+        let cancel = R::new(done.x - 8.0 - cw, y, cw, pill_h);
+        p.round(cancel, pill_h / 2.0, t.ground);
+        p.outline(cancel, pill_h / 2.0, t.hairline, 1.0);
+        p.text("Cancel", &Style::ui(12.0).align(Align::Center), cancel, t.ink);
+        p.hit(cancel, Part::AskCancel);
+        p.round(done, pill_h / 2.0, t.ink);
+        p.text("Done", &Style::ui(12.0).align(Align::Center), done, t.ground);
+        p.hit(done, Part::AskDone);
+        p.pop_layer();
+    }
+
+    /// #notice: a pill at the foot of the page that says one thing and
+    /// goes (fades and grows in over 200 ms, stays 1.7 s, goes in 220 ms).
+    fn notice(&self, p: &mut Painter<Part>) {
+        let Some((text, born)) = self.notice else { return };
+        let t = self.t;
+        let card = rect_of(&self.s["card"]);
+        let ms = born.elapsed().as_millis() as f32;
+        let motion = super::anim::motion_on();
+        let k = if !motion {
+            if ms < 1700.0 { 1.0 } else { 0.0 }
+        } else if ms < 200.0 {
+            Ease::EASE.at(ms / 200.0)
+        } else if ms < 1700.0 {
+            1.0
+        } else {
+            1.0 - Ease::EASE.at(((ms - 1700.0) / 220.0).min(1.0))
+        };
+        if k <= 0.0 {
+            return;
+        }
+        if motion && k < 1.0 {
+            self.fx.borrow().busy.set(true);
+        }
+        let style = Style::ui(12.0);
+        let w = p.width(text, &style) + 30.0 + 2.0;
+        let h = 1.2 * 12.0 + 18.0 + 2.0;
+        let cx = card.x + card.w / 2.0;
+        let bottom = card.y + card.h - 20.0;
+        let r = R::new(cx - w / 2.0, bottom - h, w, h);
+        let s = if motion { 0.9 + 0.1 * k } else { 1.0 };
+        let origin = windows_numerics::Vector2 { X: cx * p.scale, Y: bottom * p.scale };
+        p.push_layer(k, None, None);
+        p.transformed(windows_numerics::Matrix3x2::scale_around(s, s, origin), |p| {
+            p.shadow(r, h / 2.0, 6.0, 18.0, 0.10);
+            p.round(r, h / 2.0, t.ground);
+            p.outline(r, h / 2.0, t.hairline, 1.0);
+            p.text(text, &style.align(Align::Center), r, t.ink);
+        });
+        p.pop_layer();
+    }
+}
+
+// ---- the space card (#spacecard as openSpaceCard fills it)
+
+type Block<'b> = (f32, Box<dyn Fn(&mut Painter<Part>, f32) + 'b>);
+
+/// CSS's `--accent` fallback, which the space card's choices wear.
+const ACCENT: Rgba = Rgba(0x34 as f32 / 255.0, 0x78 as f32 / 255.0, 0xf6 as f32 / 255.0, 1.0);
+const DANGER: Rgba = Rgba(0xd4 as f32 / 255.0, 0x47 as f32 / 255.0, 0x3f as f32 / 255.0, 1.0);
+const WHITE: Rgba = Rgba(1.0, 1.0, 1.0, 1.0);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Pill {
+    Plain,
+    Strong,
+    Danger,
+    On,
+}
+
+impl<'a> Frame<'a> {
+    /// `.pill` in the space card (12 px, 5/14 padding, round).
+    fn pill_w(&self, p: &Painter<Part>, label: &str) -> f32 {
+        p.width(label, &Style::ui(12.0)) + 28.0 + 2.0
+    }
+
+    fn pill(&self, p: &mut Painter<Part>, r: R, label: &str, kind: Pill, part: Part) {
+        let t = self.t;
+        let (bg, border, ink) = match kind {
+            Pill::Plain => (t.ground, t.hairline, t.ink),
+            Pill::Strong => (t.ink, t.ink, t.ground),
+            Pill::Danger => (DANGER, DANGER, WHITE),
+            Pill::On => (ACCENT, t.hairline, WHITE),
+        };
+        p.round(r, r.h / 2.0, bg);
+        p.outline(r, r.h / 2.0, border, 1.0);
+        p.text(label, &Style::ui(12.0).align(Align::Center), r, ink);
+        p.hit(r, part);
+    }
+
+    /// Chromium's checkbox (13 px, `color-scheme: light dark`).
+    fn checkbox(&self, p: &mut Painter<Part>, r: R, on: bool) {
+        let dark = self.t.dark;
+        if on {
+            let fill = if dark { Rgba::hex(0x99c8ff) } else { Rgba::hex(0x0075ff) };
+            p.round(r, 2.0, fill);
+            let mark = if dark { Rgba::hex(0x3b3b3b) } else { WHITE };
+            p.text("\u{E73E}", &Style::glyph(10.0), r, mark);
+        } else {
+            p.round(r, 2.0, if dark { Rgba::hex(0x3b3b3b) } else { WHITE });
+            p.outline(r, 2.0, if dark { Rgba::hex(0x858585) } else { Rgba::hex(0x767676) }, 1.0);
+        }
+    }
+
+    fn space_card(&self, p: &mut Painter<Part>, out: &mut Out, c: &SpaceCard) {
+        let t = self.t;
+        let (w, iw) = (320.0, 288.0);
+        let lh = |size: f32| 1.2 * size;
+        let note = Style::ui(12.0).wrapped(1.4);
+        let label_h = 10.0 + lh(11.0) + 4.0;
+        let pill_h = lh(12.0) + 10.0 + 2.0;
+        let mut blocks: Vec<Block> = Vec::new();
+        let sp = c.sp.as_ref();
+        // Its downloads folder as it is now (openSpaceCard.refresh).
+        let live = sp.and_then(|sp| self.s["spaces"].as_array().and_then(|a| a.iter().find(|x| x["id"] == sp["id"])));
+        let label = |text: &'static str| -> Block {
+            (label_h, Box::new(move |p: &mut Painter<Part>, y: f32| {
+                p.text(text, &Style::ui(11.0), R::new(0.0, y + 10.0, iw, lh(11.0)), t.ink.alpha(0.65));
+            }))
+        };
+        let note_block = |text: String, p: &Painter<Part>| -> Block {
+            let h = p.height(&text, &note, iw).max(lh(12.0) * 1.4 / 1.2);
+            (h, Box::new(move |p: &mut Painter<Part>, y: f32| {
+                p.text(&text, &note, R::new(0.0, y, iw, h + 1.0), t.muted);
+            }))
+        };
+        if c.deleting {
+            let name = sp.and_then(|s| s["name"].as_str()).unwrap_or("");
+            let title = format!("Delete \u{201C}{name}\u{201D}?");
+            let ts = Style::ui(14.0).weight(600).wrapped(1.2);
+            let th = p.height(&title, &ts, iw).max(lh(14.0));
+            blocks.push((th, Box::new(move |p: &mut Painter<Part>, y: f32| p.text(&title, &ts, R::new(0.0, y, iw, th + 1.0), t.ink))));
+            let own = sp.is_some_and(|s| super::on(&s["own"]));
+            blocks.push(note_block(if own { "Its tabs go, and so do its own cookies and sign-ins.".into() } else { "Its tabs go. Its sign-ins are shared with your other spaces, so they stay.".into() }, p));
+        } else {
+            let title = if sp.is_some() { "Edit Space" } else { "New Space" };
+            blocks.push((lh(14.0), Box::new(move |p: &mut Painter<Part>, y: f32| p.text(title, &Style::ui(14.0).weight(600), R::new(0.0, y, iw, lh(14.0)), t.ink))));
+            let box_h = lh(14.0) + 14.0 + 2.0;
+            if let Some(e) = &c.name {
+                blocks.push((box_h, Box::new(move |p: &mut Painter<Part>, y: f32| {
+                    let b = R::new(0.0, y, iw, box_h);
+                    let focused = self.typing.focus == Some(Which::Space);
+                    p.outline(b, 8.0, if focused { t.ink.alpha(0.35) } else { t.hairline }, 1.0);
+                    let text = R::new(b.x + 10.0, b.y + 8.0, b.w - 20.0, lh(14.0));
+                    self.edit_box(p, e, Which::Space, text, 14.0, "Name", self.holder(), t.frame);
+                    p.hit(b, Part::Edit(Which::Space));
+                })));
+            }
+            if sp.is_some() {
+                // The icons: nine to a row.
+                let icons: Vec<(Value, String)> = self.s["icons"].as_array().map(|a| a.iter().map(|i| (i[0].clone(), i[2].as_str().unwrap_or("").to_string())).collect()).unwrap_or_default();
+                let rows = icons.len().div_ceil(9) as f32;
+                let cell = (iw - 8.0 * 3.0) / 9.0;
+                blocks.push(((rows * 28.0 + (rows - 1.0).max(0.0) * 3.0).max(0.0), Box::new(move |p: &mut Painter<Part>, y: f32| {
+                    for (i, (n, g)) in icons.iter().enumerate() {
+                        let r = R::new((i % 9) as f32 * (cell + 3.0), y + (i / 9) as f32 * 31.0, cell, 28.0);
+                        let part = Part::SpIcon(i);
+                        if *n == c.icon && !n.is_null() {
+                            p.round(r, 7.0, t.wash);
+                            p.outline(r.inset(-1.0), 8.0, t.hairline, 1.0);
+                        } else if self.hot(&part) {
+                            p.round(r, 7.0, t.hover);
+                        }
+                        p.text(g, &Style::glyph(13.0), r, t.ink);
+                        p.hit(r, part);
+                    }
+                })));
+                // The older colours.
+                let n = self.s["colours"].as_array().map_or(0, |a| a.len());
+                blocks.push((20.0, Box::new(move |p: &mut Painter<Part>, y: f32| {
+                    for k in 0..n {
+                        let r = R::new(k as f32 * 28.0, y, 20.0, 20.0);
+                        if k == c.colour {
+                            p.round(r.inset(-4.0), 14.0, t.ink);
+                            p.round(r.inset(-2.0), 12.0, t.frame);
+                        }
+                        if let Some(rgb) = super::space::space_rgb(&serde_json::json!(k)) {
+                            p.round(r, 10.0, rgb);
+                        }
+                        p.outline(r, 10.0, t.hairline, 1.0);
+                        p.hit(r, Part::SpColour(k));
+                    }
+                })));
+                blocks.push(label("Gradient"));
+                // None, then the ready-made gradients.
+                let line = Rgba(0.0, 0.0, 0.0, 0.15);
+                let none_w = p.width("None", &Style::ui(10.0)) + 16.0 + 2.0;
+                blocks.push((22.0, Box::new(move |p: &mut Painter<Part>, y: f32| {
+                    let mut x = 0.0;
+                    let none = R::new(x, y, none_w, 22.0);
+                    if c.grad.is_none() {
+                        p.outline(none.inset(-4.0), 10.0, ACCENT, 2.0);
+                    }
+                    p.outline(none, 6.0, line, 1.0);
+                    p.text("None", &Style::ui(10.0).align(Align::Center), none, t.ink);
+                    p.hit(none, Part::SpLook(0));
+                    x += none_w + 6.0;
+                    for (i, (_, cs)) in menus_presets().iter().enumerate() {
+                        let r = R::new(x, y, 34.0, 22.0);
+                        if c.grad.as_ref().is_some_and(|g| g.colours == *cs) {
+                            p.outline(r.inset(-4.0), 10.0, ACCENT, 2.0);
+                        }
+                        let stops: Vec<Rgba> = cs.iter().filter_map(|h| super::space::Lab::from_hex(h)).map(|l| l.rgba()).collect();
+                        p.push_layer(1.0, Some((r, 6.0)), None);
+                        p.gradient(r, &stops, 135.0, 1.0);
+                        p.pop_layer();
+                        p.outline(r, 6.0, line, 1.0);
+                        p.hit(r, Part::SpLook(i + 1));
+                        x += 34.0 + 6.0;
+                    }
+                })));
+                blocks.push(note_block("Or pick two or three colours:".into(), p));
+                // The swatches: as many to a row as fit.
+                let sw = super::cards::swatches();
+                let per = (((iw + 6.0) / 24.0).floor() as usize).max(1);
+                let rows = sw.len().div_ceil(per) as f32;
+                blocks.push((rows * 18.0 + (rows - 1.0) * 6.0, Box::new(move |p: &mut Painter<Part>, y: f32| {
+                    for (i, (_, hex)) in sw.iter().enumerate() {
+                        let r = R::new((i % per) as f32 * 24.0, y + (i / per) as f32 * 24.0, 18.0, 18.0);
+                        let k = c.grad.as_ref().and_then(|g| g.colours.iter().position(|h| h == hex));
+                        if k.is_some() {
+                            p.outline(r.inset(-4.0), 13.0, ACCENT, 2.0);
+                        }
+                        if let Some(l) = super::space::Lab::from_hex(hex) {
+                            p.round(r, 9.0, l.rgba());
+                        }
+                        if let Some(k) = k {
+                            p.text(&(k + 1).to_string(), &Style::ui(10.0).weight(600).align(Align::Center), r, Rgba(0.0, 0.0, 0.0, 1.0));
+                        }
+                        p.hit(r, Part::SpSwatch(i));
+                    }
+                })));
+                // The direction box and Grain, with a gradient.
+                if let Some(g) = &c.grad {
+                    // An angle not in the list leaves the box empty, as `<select>` did.
+                    let dir = super::cards::DIRS.iter().find(|d| d.0 == g.angle).map_or("", |d| d.1);
+                    let sel_style = Style::ui(13.333);
+                    let widest = super::cards::DIRS.iter().map(|d| p.width(d.1, &sel_style)).fold(0.0, f32::max);
+                    let sel_w = (widest + 4.0 + 24.0).ceil();
+                    let grain = g.grain;
+                    blocks.push((6.0 + 20.0, Box::new(move |p: &mut Painter<Part>, y: f32| {
+                        let y = y + 6.0;
+                        let dark = t.dark;
+                        let b = R::new(0.0, y, sel_w, 20.0);
+                        p.round(b, 3.0, if dark { Rgba::hex(0x3b3b3b) } else { WHITE });
+                        p.outline(b, 3.0, if dark { Rgba::hex(0x858585) } else { Rgba::hex(0x767676) }, 1.0);
+                        let ink = if dark { WHITE } else { Rgba(0.0, 0.0, 0.0, 1.0) };
+                        p.text(dir, &sel_style, R::new(b.x + 4.0, b.y, b.w - 24.0, b.h), ink);
+                        p.text("\u{E70D}", &Style::glyph(8.0), R::new(b.right() - 18.0, b.y, 14.0, b.h), ink);
+                        p.hit(b, Part::SpDir);
+                        // Grain: the box (margins 3/3/3/4), 8, the word.
+                        let x = b.right() + 6.0;
+                        let boxr = R::new(x + 4.0, y + 3.5, 13.0, 13.0);
+                        self.checkbox(p, boxr, grain);
+                        let gw = p.width("Grain", &Style::ui(13.0));
+                        let word = R::new(boxr.right() + 3.0 + 8.0, y, gw + 1.0, 20.0);
+                        p.text("Grain", &Style::ui(13.0), word, t.ink);
+                        p.hit(R::new(x, y, word.right() - x, 20.0), Part::SpGrain);
+                    })));
+                }
+                blocks.push(label("Strength"));
+                let widths: Vec<f32> = super::cards::STRENGTHS.iter().map(|s| self.pill_w(p, &cap(s))).collect();
+                blocks.push((pill_h, Box::new(move |p: &mut Painter<Part>, y: f32| {
+                    let mut x = 0.0;
+                    for (i, st) in super::cards::STRENGTHS.iter().enumerate() {
+                        let r = R::new(x, y, widths[i], pill_h);
+                        self.pill(p, r, &cap(st), if c.strength == *st { Pill::On } else { Pill::Plain }, Part::SpStrength(i));
+                        x += widths[i] + 6.0;
+                    }
+                })));
+                // The preview: the gradient, or the colour.
+                blocks.push((10.0 + 18.0, Box::new(move |p: &mut Painter<Part>, y: f32| {
+                    let r = R::new(0.0, y + 10.0, iw, 18.0);
+                    match &c.grad {
+                        Some(g) => {
+                            let stops: Vec<Rgba> = super::space::drawn(&g.as_json()).iter().map(|l| l.rgba()).collect();
+                            p.push_layer(1.0, Some((r, 6.0)), None);
+                            p.gradient(r, &stops, g.angle as f32, 1.0);
+                            p.pop_layer();
+                        }
+                        None => {
+                            if let Some(rgb) = super::space::space_rgb(&serde_json::json!(c.colour)) {
+                                p.round(r, 6.0, rgb);
+                            }
+                        }
+                    }
+                })));
+                blocks.push(label("Downloads"));
+                let folder = live.and_then(|l| l["downloads"].as_str()).filter(|d| !d.is_empty()).map(String::from);
+                let text = folder.clone().unwrap_or_else(|| "Downloads go to the usual folder.".into());
+                let (pick_w, clear_w) = (self.pill_w(p, "Choose\u{2026}"), self.pill_w(p, "Usual Folder"));
+                let text_w = p.width(&text, &Style::ui(12.0)).min(iw);
+                let text_h = lh(12.0) * 1.4 / 1.2;
+                // flex-wrap: the note, then the pills, wrapping where they don't fit.
+                let mut items: Vec<f32> = vec![text_w, pick_w];
+                if folder.is_some() {
+                    items.push(clear_w);
+                }
+                let mut spots = Vec::new();
+                let (mut x, mut row, mut row_h, mut rows_h) = (0.0f32, 0.0f32, 0.0f32, Vec::new());
+                for (i, wi) in items.iter().enumerate() {
+                    let h = if i == 0 { text_h } else { pill_h };
+                    if x > 0.0 && x + wi > iw + 0.01 {
+                        rows_h.push(row_h);
+                        row += row_h + 6.0;
+                        x = 0.0;
+                        row_h = 0.0;
+                    }
+                    spots.push((x, row, rows_h.len()));
+                    x += wi + 6.0;
+                    row_h = row_h.max(h);
+                }
+                rows_h.push(row_h);
+                let total = row + row_h;
+                let has_clear = folder.is_some();
+                blocks.push((6.0 + total, Box::new(move |p: &mut Painter<Part>, y: f32| {
+                    let y = y + 6.0;
+                    for (i, (x, ry, line)) in spots.iter().enumerate() {
+                        let rh = rows_h[*line];
+                        if i == 0 {
+                            p.text(&text, &Style::ui(12.0), R::new(*x, y + ry + (rh - text_h) / 2.0, text_w + 1.0, text_h), t.muted);
+                        } else {
+                            let (label, wi, part) = if i == 1 { ("Choose\u{2026}", pick_w, Part::SpDlPick) } else { ("Usual Folder", clear_w, Part::SpDlClear) };
+                            if i == 2 && !has_clear {
+                                continue;
+                            }
+                            self.pill(p, R::new(*x, y + ry + (rh - pill_h) / 2.0, wi, pill_h), label, Pill::Plain, part);
+                        }
+                    }
+                })));
+            } else {
+                // A new space: its own cookies or not.
+                let text = "Signed in with your other spaces";
+                blocks.push((19.0, Box::new(move |p: &mut Painter<Part>, y: f32| {
+                    let boxr = R::new(4.0, y + 3.0, 13.0, 13.0);
+                    self.checkbox(p, boxr, c.shares);
+                    let tw = p.width(text, &Style::ui(13.0));
+                    let word = R::new(boxr.right() + 3.0 + 8.0, y, tw + 1.0, 19.0);
+                    p.text(text, &Style::ui(13.0), word, t.ink);
+                    p.hit(R::new(0.0, y, word.right(), 19.0), Part::SpShares);
+                })));
+                blocks.push(note_block("Off: this space starts with no cookies or sign-ins of its own.".into(), p));
+            }
+        }
+        // Cancel, then Done, Create or Delete, at the right.
+        let yes = if c.deleting { "Delete" } else if sp.is_some() { "Done" } else { "Create" };
+        let (no_w, yes_w) = (self.pill_w(p, "Cancel"), self.pill_w(p, yes));
+        let deleting = c.deleting;
+        blocks.push((4.0 + pill_h, Box::new(move |p: &mut Painter<Part>, y: f32| {
+            let yes_r = R::new(iw - yes_w, y + 4.0, yes_w, pill_h);
+            self.pill(p, yes_r, yes, if deleting { Pill::Danger } else { Pill::Strong }, Part::SpDone);
+            self.pill(p, R::new(yes_r.x - 8.0 - no_w, y + 4.0, no_w, pill_h), "Cancel", Pill::Plain, Part::SpCancel);
+        })));
+
+        let content = 32.0 + blocks.iter().map(|b| b.0).sum::<f32>() + 10.0 * (blocks.len() as f32 - 1.0);
+        let h = content.min((self.h * 0.8).floor());
+        c.room.set((content - h).max(0.0));
+        let scroll = c.scroll.min(c.room.get());
+        let r = R::new(((self.w - w) / 2.0).round(), (self.h * 0.12).round(), w, h);
+        let k = pop_in(self.fx, c.born);
+        p.push_layer(k, None, None);
+        p.shadow(r, 14.0, 18.0, 60.0, 0.28);
+        p.round(r, 14.0, t.frame);
+        p.outline(r.inset(-1.0), 15.0, t.hairline, 1.0);
+        p.hit(r, Part::SpCard);
+        out.capture.push(r.moved(p.dx, p.dy));
+        p.push_layer(1.0, Some((r, 14.0)), None);
+        let (ox, oy) = (p.dx, p.dy);
+        p.dx += r.x + 16.0;
+        let mut y = r.y + 16.0 - scroll;
+        for (bh, draw) in &blocks {
+            draw(p, y);
+            y += bh + 10.0;
+        }
+        p.dx = ox;
+        p.dy = oy;
+        p.pop_layer();
+        p.pop_layer();
+    }
+}
+
+fn menus_presets() -> Vec<(&'static str, Vec<String>)> {
+    super::cards::presets()
+}
+
+/// "subtle" → "Subtle".
+fn cap(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+// ---- the site card (siteCard: #pop .card)
+
+impl<'a> Frame<'a> {
+    fn site_card(&self, p: &mut Painter<Part>, x: f32, y: f32) -> R {
+        let t = self.t;
+        let site = self.typing.site_flip.map_or(&self.s["site"], |f| f.1);
+        let name = site["name"].as_str().unwrap_or("");
+        let secure = site["secure"].as_bool();
+        let blocker = site["blocker"].as_str().is_some();
+        let blocking = self.typing.site_flip.map_or_else(|| super::on(&site["blocking"]), |f| f.0);
+        let (head, row) = (Style::ui(11.0).weight(600), Style::ui(13.0));
+        let keys = Style::ui(12.0);
+        let ch_h = 1.2 * 11.0 + 8.0;
+        let ci_h = 1.2 * 13.0 + 12.0;
+        let sw_h = 18.0f32.max(1.2 * 13.0) + 12.0;
+        let secure_text = secure.map(|s| if s { "Connection is secure" } else { "Connection is not secure" });
+        // Width: the widest line, inside min-width 220 and max-width 320.
+        let mut widest = p.width(name, &head) + 20.0;
+        if let Some(s) = secure_text {
+            widest = widest.max(p.width(s, &row) + 20.0);
+        }
+        widest = widest.max(p.width("Copy Address", &row) + 24.0 + p.width("Ctrl+Shift+C", &keys) + 20.0);
+        if blocker {
+            widest = widest.max(p.width("Block Ads and Trackers", &row) + 24.0 + 30.0 + 20.0);
+        }
+        let w = (widest + 12.0).clamp(220.0, 320.0);
+        let h = 12.0 + ch_h + if secure.is_some() { ci_h } else { 0.0 } + ci_h + if blocker { 9.0 + sw_h } else { 0.0 };
+        let r = R::new(x, y, w, h);
+        p.shadow(r, 10.0, 10.0, 30.0, 0.16);
+        p.round(r, 10.0, t.ground);
+        p.outline(r, 10.0, t.hairline, 1.0);
+        p.hit(r, Part::SiteCard);
+        let (ix, iw) = (x + 6.0, w - 12.0);
+        let mut cy = y + 6.0;
+        p.text(name, &head, R::new(ix + 10.0, cy + 5.0, iw - 20.0, 1.2 * 11.0), t.muted_ink);
+        cy += ch_h;
+        if let Some(s) = secure_text {
+            let ink = if secure == Some(false) { Rgba::hex(0xd93025) } else { t.ink };
+            p.text(s, &row, R::new(ix + 10.0, cy, iw - 20.0, ci_h), ink);
+            cy += ci_h;
+        }
+        let line = R::new(ix, cy, iw, ci_h);
+        let h1 = self.fade("site:copy", if self.hot(&Part::SiteCopy) { 1.0 } else { 0.0 }, 120);
+        p.round(line, 6.0, Rgba(t.wash.0, t.wash.1, t.wash.2, t.wash.3 * h1));
+        let kw = p.width("Ctrl+Shift+C", &keys);
+        p.text("Copy Address", &row, R::new(ix + 10.0, cy, iw - 20.0 - kw - 24.0, ci_h), t.ink);
+        p.text("Ctrl+Shift+C", &keys, R::new(line.right() - 10.0 - kw, cy, kw + 1.0, ci_h), t.muted_ink);
+        p.hit(line, Part::SiteCopy);
+        cy += ci_h;
+        if blocker {
+            p.fill(R::new(ix + 6.0, cy + 4.0, iw - 12.0, 1.0), t.hairline);
+            cy += 9.0;
+            let line = R::new(ix, cy, iw, sw_h);
+            let h2 = self.fade("site:block", if self.hot(&Part::SiteBlock) { 1.0 } else { 0.0 }, 120);
+            p.round(line, 6.0, Rgba(t.wash.0, t.wash.1, t.wash.2, t.wash.3 * h2));
+            p.text("Block Ads and Trackers", &row, R::new(ix + 10.0, cy, iw - 20.0 - 30.0 - 24.0, sw_h), t.ink);
+            // The switch: 30 by 18, its knob 14 across, sliding 12.
+            let k = self.fade("site:switch", if blocking { 1.0 } else { 0.0 }, 150);
+            let sw = R::new(line.right() - 10.0 - 30.0, cy + (sw_h - 18.0) / 2.0, 30.0, 18.0);
+            // rgba(var(--rgb), .18): black on light, white on dark.
+            let off = if t.dark { Rgba(1.0, 1.0, 1.0, 0.18) } else { Rgba(0.0, 0.0, 0.0, 0.18) };
+            p.round(sw, 9.0, super::space::mix_srgb(Rgba::hex(0x2f7bf5), off, k));
+            let knob = R::new(sw.x + 2.0 + 12.0 * k, sw.y + 2.0, 14.0, 14.0);
+            p.shadow(knob, 7.0, 1.0, 2.0, 0.25);
+            p.round(knob, 7.0, Rgba(1.0, 1.0, 1.0, 1.0));
+            p.hit(line, Part::SiteBlock);
+        }
+        r.moved(p.dx, p.dy)
+    }
+}
+
+// ---- over the page: the blocked pop-up sign, reading mode's look, the hint
+
+/// LOOKS: reading mode's light, dark and as-the-window-is, as SVG paths
+/// in a 16 box (stroked 1.3, round).
+fn look_icon(p: &mut Painter<Part>, i: usize, r: R, c: Rgba) {
+    use super::paint::Seg::*;
+    match i {
+        0 => {
+            let circle = [Move(8.0 - 2.8, 8.0), Arc { x: 8.0 + 2.8, y: 8.0, r: 2.8, large: false, sweep: true }, Arc { x: 8.0 - 2.8, y: 8.0, r: 2.8, large: false, sweep: true }, Close];
+            p.path(r, 16.0, &circle, None, Some((c, 1.3)));
+            let rays = [
+                Move(8.0, 1.5), Line(8.0, 3.1), Move(8.0, 12.9), Line(8.0, 14.5), Move(1.5, 8.0), Line(3.1, 8.0), Move(12.9, 8.0), Line(14.5, 8.0),
+                Move(3.4, 3.4), Line(4.5, 4.5), Move(11.5, 11.5), Line(12.6, 12.6), Move(3.4, 12.6), Line(4.5, 11.5), Move(11.5, 4.5), Line(12.6, 3.4),
+            ];
+            p.path(r, 16.0, &rays, None, Some((c, 1.3)));
+        }
+        1 => {
+            // M13.2 9.6 A5.6 5.6 0 0 1 6.4 2.8 a5.6 5.6 0 1 0 6.8 6.8 z
+            let moon = [Move(13.2, 9.6), Arc { x: 6.4, y: 2.8, r: 5.6, large: false, sweep: true }, Arc { x: 13.2, y: 9.6, r: 5.6, large: true, sweep: false }, Close];
+            p.path(r, 16.0, &moon, None, Some((c, 1.3)));
+        }
+        _ => {
+            let circle = [Move(2.4, 8.0), Arc { x: 13.6, y: 8.0, r: 5.6, large: false, sweep: true }, Arc { x: 2.4, y: 8.0, r: 5.6, large: false, sweep: true }, Close];
+            p.path(r, 16.0, &circle, None, Some((c, 1.3)));
+            // M8 2.4 a5.6 5.6 0 0 1 0 11.2 z, filled.
+            let half = [Move(8.0, 2.4), Arc { x: 8.0, y: 13.6, r: 5.6, large: false, sweep: true }, Close];
+            p.path(r, 16.0, &half, Some(c), None);
+        }
+    }
+}
+
+impl<'a> Frame<'a> {
+    fn fullscreen(&self) -> bool {
+        on(&self.s["fullscreen"])
+    }
+
+    /// #chip: "Pop-up blocked", Open, and a door that dismisses it, in the
+    /// card's top right corner; it fades in over 200 ms.
+    fn chip(&self, p: &mut Painter<Part>, out: &mut Out) {
+        let a = active(self.s);
+        let shown = a.is_some_and(|a| !a["blocked"].is_null() && a["blocked"] != false) && !self.fullscreen();
+        let k = self.fx.borrow_mut().get("chip:in", if shown { 1.0 } else { 0.0 }, if shown { 200 } else { 0 }, Ease::EASE_OUT);
+        if !shown {
+            return;
+        }
+        let t = self.t;
+        let card = rect_of(&self.s["card"]);
+        let style = Style::ui(12.5);
+        let (tw, ow) = (p.width("Pop-up blocked", &style), p.width("Open", &style) + 20.0);
+        let w = 12.0 + tw + 8.0 + ow + 8.0 + 22.0 + 6.0 + 2.0;
+        let h = 22.0 + 12.0 + 2.0;
+        let r = R::new(card.x + card.w - 10.0 - w, card.y + 10.0, w, h);
+        p.push_layer(k, None, None);
+        p.shadow(r, 10.0, 6.0, 20.0, 0.12);
+        p.round(r, 10.0, t.ground);
+        p.outline(r, 10.0, t.hairline, 1.0);
+        p.hit(r, Part::Chip);
+        out.capture.push(r.moved(p.dx, p.dy));
+        let mid = r.y + 1.0 + 6.0;
+        p.text("Pop-up blocked", &style, R::new(r.x + 13.0, mid, tw + 1.0, 22.0), t.ink);
+        let open = R::new(r.x + 13.0 + tw + 8.0, mid + (22.0 - (1.2 * 12.5 + 6.0)) / 2.0, ow, 1.2 * 12.5 + 6.0);
+        let hv = self.fade("chip:open", if self.hot(&Part::ChipOpen) { 1.0 } else { 0.0 }, 120);
+        p.round(open, 7.0, mix(t.wash, t.faint_ink, hv));
+        p.text("Open", &style.align(Align::Center), open, t.ink);
+        p.hit(open, Part::ChipOpen);
+        let x = R::new(open.right() + 8.0, mid, 22.0, 22.0);
+        self.door(p, x, "\u{E8BB}", 8.0, Part::ChipX, false);
+        p.pop_layer();
+    }
+
+    /// #look: while the page is its article, a quiet pill in the card's
+    /// top right corner, in the article's own colours.
+    fn look(&self, p: &mut Painter<Part>, out: &mut Out) {
+        if !on(&self.s["reader"]) || self.fullscreen() {
+            return;
+        }
+        let look = self.p("reader.look").as_str().unwrap_or("system");
+        let t = self.t;
+        // #look.as-light and .as-dark: the article's colours, not blumi's.
+        let (ground, ink, muted, hairline, wash) = match look {
+            "light" => (Rgba::hex(0xFFFFFF), Rgba::hex(0x171717), Rgba::hex(0x8C8C8C), Rgba::hex(0xE8E8E8), Rgba(0.0, 0.0, 0.0, 0.0628)),
+            "dark" => (Rgba::hex(0x1C1C1C), Rgba::hex(0xEDEDED), Rgba::hex(0x949494), Rgba::hex(0x333333), Rgba(1.0, 1.0, 1.0, 0.08)),
+            _ => (t.ground, t.ink, t.muted, t.hairline, t.wash),
+        };
+        let card = rect_of(&self.s["card"]);
+        let (w, h) = (3.0 * 24.0 + 2.0 * 2.0 + 6.0 + 2.0, 22.0 + 6.0 + 2.0);
+        let r = R::new(card.x + card.w - 14.0 - w, card.y + 14.0, w, h);
+        let over = matches!(self.hover, Some(Part::LookBox | Part::Look(_)));
+        let k = self.fade("look:hover", if over { 1.0 } else { 0.55 }, 150);
+        p.push_layer(k, None, None);
+        p.round(r, h / 2.0, ground);
+        p.outline(r, h / 2.0, hairline, 1.0);
+        p.hit(r, Part::LookBox);
+        out.capture.push(r.moved(p.dx, p.dy));
+        for (i, value) in ["light", "dark", "system"].iter().enumerate() {
+            let b = R::new(r.x + 4.0 + i as f32 * 26.0, r.y + 4.0, 24.0, 22.0);
+            let here = *value == look;
+            if here {
+                p.round(b, 11.0, wash);
+            }
+            look_icon(p, i, R::new(b.x + 6.0, b.y + 5.0, 12.0, 12.0), if here { ink } else { muted });
+            p.hit(b, Part::Look(i));
+        }
+        p.pop_layer();
+    }
+
+    /// #hint: while pointing to hide things, a dark pill at the foot of
+    /// the page (no pointer events).
+    fn hint(&self, p: &mut Painter<Part>) {
+        if !on(&self.s["picking"]) || self.fullscreen() {
+            return;
+        }
+        let text = "Click anything to hide it   Alt-click all like it   \u{2191}\u{2193} wider, narrower   Ctrl+Z undo   Esc done";
+        let style = Style::ui(11.5);
+        let card = rect_of(&self.s["card"]);
+        let w = p.width(text, &style) + 30.0;
+        let h = 1.2 * 11.5 + 18.0;
+        let r = R::new(card.x + card.w / 2.0 - w / 2.0, card.y + card.h - 20.0 - h, w, h);
+        let (bg, ink) = if self.t.dark { (Rgba(237.0 / 255.0, 237.0 / 255.0, 237.0 / 255.0, 0.92), Rgba(28.0 / 255.0, 28.0 / 255.0, 28.0 / 255.0, 0.92)) } else { (Rgba(23.0 / 255.0, 23.0 / 255.0, 23.0 / 255.0, 0.92), Rgba(1.0, 1.0, 1.0, 0.92)) };
+        p.shadow(r, h / 2.0, 6.0, 18.0, 0.18);
+        p.round(r, h / 2.0, bg);
+        p.text(text, &style.align(Align::Center), r, ink);
     }
 }

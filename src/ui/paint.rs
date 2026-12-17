@@ -25,6 +25,15 @@ use super::{
     theme::Rgba,
 };
 
+/// One step of an SVG path, in its viewBox's units (absolute).
+#[derive(Clone, Copy, Debug)]
+pub enum Seg {
+    Move(f32, f32),
+    Line(f32, f32),
+    Arc { x: f32, y: f32, r: f32, large: bool, sweep: bool },
+    Close,
+}
+
 /// A box in CSS pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct R {
@@ -342,6 +351,60 @@ impl<'a, K: Clone> Painter<'a, K> {
         }
     }
 
+    /// An SVG path in `r` (its viewBox `vb` square): filled with `fill`
+    /// and/or stroked `stroke.1` wide (in viewBox units) with round ends
+    /// and joins.
+    pub fn path(&self, r: R, vb: f32, segs: &[Seg], fill: Option<Rgba>, stroke: Option<(Rgba, f32)>) {
+        use windows::Win32::Graphics::Direct2D::{Common::{D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED}, D2D1_LINE_JOIN_ROUND, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE};
+        let Ok(factory) = (unsafe { self.ctx.GetFactory() }) else { return };
+        let k = r.w / vb * self.scale;
+        let (ox, oy) = ((r.x + self.dx) * self.scale, (r.y + self.dy) * self.scale);
+        let pt = |x: f32, y: f32| windows_numerics::Vector2 { X: ox + x * k, Y: oy + y * k };
+        unsafe {
+            let Ok(path) = factory.CreatePathGeometry() else { return };
+            let Ok(sink) = path.Open() else { return };
+            let mut open = false;
+            for seg in segs {
+                match *seg {
+                    Seg::Move(x, y) => {
+                        if open {
+                            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                        }
+                        sink.BeginFigure(pt(x, y), D2D1_FIGURE_BEGIN_FILLED);
+                        open = true;
+                    }
+                    Seg::Line(x, y) => sink.AddLine(pt(x, y)),
+                    Seg::Arc { x, y, r: rad, large, sweep } => sink.AddArc(&D2D1_ARC_SEGMENT {
+                        point: pt(x, y),
+                        size: D2D_SIZE_F { width: rad * k, height: rad * k },
+                        rotationAngle: 0.0,
+                        sweepDirection: if sweep { D2D1_SWEEP_DIRECTION_CLOCKWISE } else { D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE },
+                        arcSize: if large { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+                    }),
+                    Seg::Close => {
+                        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                        open = false;
+                    }
+                }
+            }
+            if open {
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            }
+            if sink.Close().is_err() {
+                return;
+            }
+            if let Some(b) = fill.and_then(|c| self.brush(c)) {
+                self.ctx.FillGeometry(&path, &b, None);
+            }
+            if let Some((c, w)) = stroke {
+                let Some(b) = self.brush(c) else { return };
+                let props = D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, ..Default::default() };
+                let style = factory.CreateStrokeStyle(&props, None).ok();
+                self.ctx.DrawGeometry(&path, &b, w * k, style.as_ref());
+            }
+        }
+    }
+
     /// CSS `linear-gradient(<angle>deg, stops…)` over `r`, evenly spaced
     /// stops, seen at `opacity`.
     pub fn gradient(&self, r: R, stops: &[Rgba], angle: f32, opacity: f32) {
@@ -389,5 +452,10 @@ impl<'a, K: Clone> Painter<'a, K> {
     /// Text width in CSS pixels.
     pub fn width(&self, s: &str, style: &Style) -> f32 {
         self.text.width(s, style)
+    }
+
+    /// Wrapped text's height at width `w`, in CSS pixels.
+    pub fn height(&self, s: &str, style: &Style, w: f32) -> f32 {
+        self.text.height(s, style, w)
     }
 }

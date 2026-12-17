@@ -10,6 +10,8 @@ pub struct Ease(pub f32, pub f32, pub f32, pub f32);
 
 impl Ease {
     pub const LINEAR: Ease = Ease(0.0, 0.0, 1.0, 1.0);
+    /// CSS's `ease`, transitions' default.
+    pub const EASE: Ease = Ease(0.25, 0.1, 0.25, 1.0);
     pub const EASE_OUT: Ease = Ease(0.0, 0.0, 0.58, 1.0);
     pub const EASE_IN: Ease = Ease(0.42, 0.0, 1.0, 1.0);
     /// Sliding out and the closing tab's rows: `cubic-bezier(.2, .9, .25, 1)`.

@@ -9,7 +9,7 @@ use windows::{
         DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
         DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
         DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-        DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
+        DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
         DWRITE_FONT_AXIS_TAG_OPTICAL_SIZE, DWRITE_FONT_AXIS_TAG_WEIGHT, DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_METRICS, DWRITE_LINE_SPACING_METHOD_UNIFORM, IDWriteFontFace5, IDWriteRenderingParams, IDWriteRenderingParams1, IDWriteFactory1, DWRITE_PIXEL_GEOMETRY_FLAT, DWRITE_RENDERING_MODE_DEFAULT, IDWriteTextFormat3,
     },
     core::{HSTRING, Interface, Result},
@@ -45,20 +45,27 @@ pub struct Style {
     /// The size the font's optical size axis is set to (CSS px; 0 none), as
     /// Chromium's `font-optical-sizing: auto` did; the painter sets it.
     pub opsz: f32,
+    /// Wrapped text's line height as a multiple of `size` (CSS
+    /// `line-height`); 0 for one line, as everywhere else.
+    pub line: f32,
 }
 
 impl Style {
     pub const fn ui(size: f32) -> Self {
-        Style { face: Face::Ui, size, weight: 400, align: Align::Start, opsz: 0.0 }
+        Style { face: Face::Ui, size, weight: 400, align: Align::Start, opsz: 0.0, line: 0.0 }
     }
     pub const fn glyph(size: f32) -> Self {
-        Style { face: Face::Glyph, size, weight: 400, align: Align::Center, opsz: 0.0 }
+        Style { face: Face::Glyph, size, weight: 400, align: Align::Center, opsz: 0.0, line: 0.0 }
     }
     pub const fn weight(self, weight: u16) -> Self {
         Style { weight, ..self }
     }
     pub const fn align(self, align: Align) -> Self {
         Style { align, ..self }
+    }
+    /// Wrapped at its box's width, lines `line` × size apart.
+    pub const fn wrapped(self, line: f32) -> Self {
+        Style { line, ..self }
     }
 }
 
@@ -78,7 +85,7 @@ pub struct Text {
     /// The Font setting's family if it's installed, else Windows' UI font.
     ui: RefCell<String>,
     glyphs: String,
-    formats: RefCell<HashMap<(String, u32, u16, Align, u32), IDWriteTextFormat>>,
+    formats: RefCell<HashMap<(String, u32, u16, Align, u32, u32), IDWriteTextFormat>>,
     /// How text is drawn, for light and for dark looks: Windows' gamma and
     /// contrast; on dark, gamma 2.2 (DirectWrite's most), which brings light
     /// text on dark nearest to the weight Chromium drew it at.
@@ -117,7 +124,7 @@ impl Text {
     }
 
     fn format(&self, style: &Style, family: &str) -> Result<IDWriteTextFormat> {
-        let key = (family.to_string(), (style.size * 100.0).round() as u32, style.weight, style.align, (style.opsz * 100.0).round() as u32);
+        let key = (family.to_string(), (style.size * 100.0).round() as u32, style.weight, style.align, (style.opsz * 100.0).round() as u32, (style.line * 100.0).round() as u32);
         if let Some(f) = self.formats.borrow().get(&key) {
             return Ok(f.clone());
         }
@@ -133,14 +140,15 @@ impl Text {
                 style.size,
                 &HSTRING::from("en-us"),
             )?;
-            f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-            f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            let wraps = style.line > 0.0;
+            f.SetWordWrapping(if wraps { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP })?;
+            f.SetParagraphAlignment(if wraps { DWRITE_PARAGRAPH_ALIGNMENT_NEAR } else { DWRITE_PARAGRAPH_ALIGNMENT_CENTER })?;
             // blumi's text has CSS's `line-height: 1.2` (body's), and its
             // baseline where Blink put it: ascent and descent rounded to
             // whole pixels, the leading shared above and below.
             if style.face != Face::Glyph && ascent > 0.0 {
                 let (asc, desc) = ((ascent * style.size).round(), (descent * style.size).round());
-                let line = 1.2 * style.size;
+                let line = if wraps { style.line } else { 1.2 } * style.size;
                 f.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, line, (line - (asc + desc)) / 2.0 + asc)?;
             }
             let align: DWRITE_TEXT_ALIGNMENT = match style.align {
@@ -149,9 +157,11 @@ impl Text {
                 Align::End => DWRITE_TEXT_ALIGNMENT_TRAILING,
             };
             f.SetTextAlignment(align)?;
-            let sign = self.dw.CreateEllipsisTrimmingSign(&f)?;
-            let trim = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
-            f.SetTrimming(&trim, &sign)?;
+            if !wraps {
+                let sign = self.dw.CreateEllipsisTrimmingSign(&f)?;
+                let trim = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
+                f.SetTrimming(&trim, &sign)?;
+            }
             // A variable font (Segoe UI Variable) at its own weight and
             // optical size, as Chromium drew it: its regular face, varied;
             // not a face DirectWrite makes bolder itself.
@@ -237,6 +247,17 @@ impl Text {
             let _ = l.GetMetrics(&mut m);
         }
         m.widthIncludingTrailingWhitespace
+    }
+
+    /// How tall wrapped `s` is at width `w` (DIPs).
+    pub fn height(&self, s: &str, style: &Style, w: f32) -> f32 {
+        let style = Style { opsz: if style.opsz > 0.0 { style.opsz } else { style.size }, ..*style };
+        let Ok(l) = self.layout(s, &style, w, 100_000.0) else { return 0.0 };
+        let mut m = DWRITE_TEXT_METRICS::default();
+        unsafe {
+            let _ = l.GetMetrics(&mut m);
+        }
+        m.height
     }
 }
 

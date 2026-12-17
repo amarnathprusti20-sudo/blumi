@@ -13,6 +13,8 @@ pub mod edit;
 pub mod field;
 pub mod gfx;
 pub mod images;
+pub mod cards;
+pub mod menu;
 pub mod paint;
 pub mod space;
 pub mod text;
@@ -99,6 +101,43 @@ pub enum Part {
     FieldBox,
     /// The blank tab's page.
     BlankPage,
+    /// A row in the native context menu.
+    Menu(usize),
+    /// The menu's padding, separators and disabled rows.
+    MenuBox,
+    /// askText's card, and its buttons.
+    AskCard,
+    AskCancel,
+    AskDone,
+    /// The space card and its parts: icons, colours, ready-made
+    /// gradients (0 is None), swatches, the direction box, Grain,
+    /// strengths, the downloads buttons, "Signed in with your other
+    /// spaces", Cancel and Done (Create, Delete).
+    SpCard,
+    /// The site card under the address (#pop .card): its box, Copy
+    /// Address, and Block Ads and Trackers.
+    SiteCard,
+    SiteCopy,
+    SiteBlock,
+    /// #chip ("Pop-up blocked"): its box, Open, and its door.
+    Chip,
+    ChipOpen,
+    ChipX,
+    /// #look: its box and its three looks.
+    LookBox,
+    Look(usize),
+    SpIcon(usize),
+    SpColour(usize),
+    SpLook(usize),
+    SpSwatch(usize),
+    SpDir,
+    SpGrain,
+    SpStrength(usize),
+    SpDlPick,
+    SpDlClear,
+    SpShares,
+    SpCancel,
+    SpDone,
 }
 
 /// A tab pressed: a click, or a drag once it moves 4 pixels.
@@ -165,6 +204,20 @@ pub struct Native {
     caret_epoch: Instant,
     /// What the interface said, for blumi to act on (the page's posts).
     pub outbox: Vec<Value>,
+    /// The menu open (#menu), and askText's card.
+    menu: Option<menu::Menu>,
+    ask: Option<menu::AskCard>,
+    /// The space card (#spacecard as openSpaceCard fills it).
+    space_card: Option<cards::SpaceCard>,
+    /// The site card's switch, flipped, when (it goes 150 ms later), and
+    /// the site as the card showed it (the page reloads meanwhile).
+    site_flip: Option<(bool, Instant, Value)>,
+    /// Back or Forward pressed (back?) and when: held 450 ms, its list.
+    hold: Option<(bool, Instant)>,
+    /// That list came: the click that ends the press does nothing.
+    held: bool,
+    /// The line at the bottom (#notice): its text and when it came.
+    notice: Option<(String, Instant)>,
 }
 
 /// A state value by key, as `P(k)` in app.js reads a setting.
@@ -226,6 +279,13 @@ impl Native {
             edit_drag: None,
             caret_epoch: Instant::now(),
             outbox: Vec::new(),
+            menu: None,
+            ask: None,
+            space_card: None,
+            site_flip: None,
+            hold: None,
+            held: false,
+            notice: None,
         })
     }
 
@@ -289,6 +349,8 @@ impl Native {
             }
             "suggest" => self.got_suggest(m),
             "closeField" => self.close_field(true, false),
+            "rewind" => self.got_rewind(m),
+            "notice" => self.show_notice(m["text"].as_str().unwrap_or("")),
             // Debug builds: Rename… from the tab's menu (piece 4) for tests.
             "debugRename" if cfg!(debug_assertions) => {
                 if let Some(id) = m["id"].as_u64() {
@@ -339,7 +401,7 @@ impl Native {
 
     /// Still moving: blumi draws again on the next frame.
     pub fn animating(&self) -> bool {
-        self.fx.borrow().busy.get() || self.slide_tw.is_some() || !self.ghosts.is_empty() || !self.moves.is_empty() || self.out.spinning
+        self.fx.borrow().busy.get() || self.slide_tw.is_some() || !self.ghosts.is_empty() || !self.moves.is_empty() || self.out.spinning || self.menu.as_ref().is_some_and(menu::Menu::animating) || self.hold.is_some() || self.notice.is_some() || self.site_flip.is_some()
     }
 
     /// The pointer's shape over the interface, if not the arrow.
@@ -412,6 +474,21 @@ impl Native {
         if self.s.is_null() {
             return None;
         }
+        // Back or Forward held long enough: its list.
+        if let Some((back, at)) = self.hold {
+            if at.elapsed().as_millis() >= 450 {
+                self.hold = None;
+                self.rewind(back);
+                self.dirty = true;
+            }
+        }
+        if self.site_flip.as_ref().is_some_and(|f| f.1.elapsed().as_millis() >= 150) {
+            self.site_flip = None;
+            self.close_field(true, false);
+        }
+        if self.notice.as_ref().is_some_and(|n| n.1.elapsed().as_millis() > 1700 + 220) {
+            self.notice = None;
+        }
         self.fx.borrow().busy.set(false);
         let theme = self.theme();
         let (vw, vh) = (w as f32 / scale, h as f32 / scale);
@@ -424,11 +501,11 @@ impl Native {
         let (hover, pressed) = (self.hover.clone(), self.pressed.clone());
         let (fx, images) = (&self.fx, &self.images);
         let caret = self.caret_on();
-        let typing = field::Typing { blank: self.blank.as_ref(), field: self.field.as_ref(), rename: self.rename.as_ref(), focus: self.focus.filter(|_| self.win_focus), caret };
+        let typing = field::Typing { blank: self.blank.as_ref(), field: self.field.as_ref(), rename: self.rename.as_ref(), ask: self.ask.as_ref(), space: self.space_card.as_ref(), site_flip: self.site_flip.as_ref().map(|f| (f.0, &f.2)), focus: self.focus.filter(|_| self.win_focus), caret };
         let _ = self.gfx.draw(comp, w as u32, h as u32, |ctx: &ID2D1DeviceContext| {
             images.borrow_mut().use_device(ctx);
             let mut p = Painter::new(ctx, text, scale, theme.dark);
-            let f = Frame { s, t: &theme, hover: hover.as_ref(), pressed: pressed.as_ref(), fx, images, view: &view, typing, w: vw, h: vh };
+            let f = Frame { s, t: &theme, hover: hover.as_ref(), pressed: pressed.as_ref(), fx, images, view: &view, typing, menu: self.menu.as_ref(), notice: self.notice.as_ref(), w: vw, h: vh };
             f.paint(&mut p, &mut out);
             hits = std::mem::take(&mut p.hits);
         });
@@ -460,6 +537,9 @@ impl Native {
         if let Some(p) = &o.pop {
             capture.push(css(p));
         }
+        // What stands over the page and takes the pointer there (#chip,
+        // #look, #spacecard…, as sendRegions lists them).
+        capture.extend(o.capture.iter().map(css));
         if self.slide {
             if let Some(p) = &o.panel {
                 capture.push(css(p));
@@ -467,8 +547,8 @@ impl Native {
         }
         // A field over the page or in a row, or a rename: the interface has
         // the whole window till it goes.
-        let typing = self.field.is_some() || self.rename.is_some();
-        let hold = self.field.as_ref().is_some_and(|f| f.kind != field::Kind::Float) || self.rename.is_some();
+        let typing = self.field.is_some() || self.rename.is_some() || self.menus_hold();
+        let hold = self.field.as_ref().is_some_and(|f| f.kind != field::Kind::Float) || self.rename.is_some() || self.menus_hold();
         let mut v = json!({
             "t": "regions",
             "drag": list(&o.drag),
@@ -501,8 +581,49 @@ impl Native {
     pub fn mouse(&mut self, m: Mouse, p: POINT, scale: f32, keys: u32) -> Vec<Value> {
         let (x, y) = (p.x as f32 / scale, p.y as f32 / scale);
         let at = if matches!(m, Mouse::Leave) { None } else { self.part_at(x, y) };
+        if matches!(m, Mouse::Leave) {
+            self.hold = None;
+        }
         let vertical = self.sidebar();
         let mut out = Vec::new();
+        // A menu open: a press anywhere else hides it and goes no further
+        // (the page's capture-phase pointerdown); a right-click's
+        // contextmenu still comes after, for what was under it.
+        if self.menu.is_some() && !matches!(m, Mouse::Wheel(_) | Mouse::HWheel(_)) {
+            let inside = matches!(at, Some(Part::Menu(_) | Part::MenuBox));
+            match m {
+                Mouse::Down(_) | Mouse::Double(_) if !inside => {
+                    self.hide_menu();
+                    self.pressed = None;
+                    if matches!(m, Mouse::Down(Button::Right)) {
+                        self.hover = at;
+                    }
+                    return out;
+                }
+                Mouse::Down(_) | Mouse::Double(_) => {
+                    self.pressed = at.clone();
+                    self.dirty = true;
+                    return out;
+                }
+                Mouse::Up(Button::Left) => {
+                    if let (Some(Part::Menu(i)), Some(Part::Menu(j))) = (self.pressed.take(), at.clone()) {
+                        if i == j {
+                            self.menu_act(i, keys);
+                        }
+                    }
+                    self.dirty = true;
+                    return std::mem::take(&mut self.outbox);
+                }
+                Mouse::Move | Mouse::Leave => {
+                    if at != self.hover {
+                        self.hover = at;
+                        self.dirty = true;
+                    }
+                    return out;
+                }
+                _ => return out,
+            }
+        }
         // The text boxes first: they take presses in them, and lose the
         // keyboard to presses elsewhere.
         if self.edit_mouse(m, p, at.as_ref(), keys) {
@@ -533,6 +654,10 @@ impl Native {
         }
         match m {
             Mouse::Move => {
+                // Off the door: no list (pointerleave).
+                if self.hold.is_some() && at.as_ref() != self.pressed.as_ref() {
+                    self.hold = None;
+                }
                 if let Some(press) = &mut self.press {
                     let d = (if vertical { y } else { x }) - press.start;
                     if press.moved || d.abs() >= 4.0 {
@@ -565,6 +690,11 @@ impl Native {
                     }
                     Some(Part::PinRow(id)) | Some(Part::Square(id)) => out.push(json!({"t": "activate", "id": id})),
                     Some(Part::Grip) => self.grip = Some(num(pref(&self.s, "sidebar.width"), 232.0)),
+                    // Back or Forward held 450 ms: its list (rewindable).
+                    Some(Part::Back | Part::Forward) => {
+                        self.hold = Some((at == Some(Part::Back), Instant::now()));
+                        self.held = false;
+                    }
                     _ => {}
                 }
                 if matches!(m, Mouse::Double(_)) {
@@ -579,6 +709,7 @@ impl Native {
                 }
             }
             Mouse::Up(Button::Left) => {
+                self.hold = None;
                 if let Some(w) = self.grip.take() {
                     out.push(json!({"t": "sidebarWidth", "w": w, "done": true}));
                 }
@@ -591,8 +722,36 @@ impl Native {
                         self.start_tab_edit(press.id);
                     }
                 } else if let Some(pressed) = pressed {
-                    if at.as_ref() == Some(&pressed) {
-                        out.extend(self.click(&pressed, keys));
+                    let held = std::mem::take(&mut self.held) && matches!(pressed, Part::Back | Part::Forward);
+                    if at.as_ref() == Some(&pressed) && !held {
+                        match &pressed {
+                            Part::More | Part::SpaceDoor | Part::Profile => {
+                                self.door_menu(&pressed);
+                            }
+                            Part::Ext(key) => self.ext_button_press(key),
+                            Part::SpaceNew => self.open_space_card(None, false),
+                            Part::AskCancel => self.ask_done(false),
+                            Part::AskDone => self.ask_done(true),
+                            Part::ChipOpen | Part::ChipX => {
+                                if let Some(id) = active(&self.s).map(|a| a["id"].clone()) {
+                                    let t = if pressed == Part::ChipOpen { "openBlocked" } else { "dismissBlocked" };
+                                    self.post(json!({"t": t, "id": id}));
+                                }
+                            }
+                            Part::Look(i) => {
+                                let look = ["light", "dark", "system"][*i];
+                                self.post(json!({"t": "readerLook", "look": look}));
+                            }
+                            Part::SiteCopy | Part::SiteBlock => {
+                                let part = pressed.clone();
+                                self.site_click(&part)
+                            }
+                            Part::SpIcon(_) | Part::SpColour(_) | Part::SpLook(_) | Part::SpSwatch(_) | Part::SpDir | Part::SpGrain | Part::SpStrength(_) | Part::SpDlPick | Part::SpDlClear | Part::SpShares | Part::SpCancel | Part::SpDone => {
+                                let part = pressed.clone();
+                                self.space_click(&part)
+                            }
+                            _ => out.extend(self.click(&pressed, keys)),
+                        }
                     }
                 }
             }
@@ -608,9 +767,22 @@ impl Native {
                     }
                 }
             }
+            Mouse::Up(Button::Right) => {
+                if let Some(part) = at.as_ref() {
+                    self.context_menu(part, x, y);
+                }
+                self.dirty = true;
+                out.append(&mut self.outbox);
+                return out;
+            }
             Mouse::Wheel(d) | Mouse::HWheel(d) => {
                 let by = -(d as f32) / 120.0 * 100.0;
-                if let Some((r, _)) = self.out.list.filter(|(r, _)| r.contains(x, y)) {
+                let over_card = self.space_card.is_some() && self.part_at(x, y).is_some_and(|p| matches!(p, Part::SpCard | Part::SpIcon(_) | Part::SpColour(_) | Part::SpLook(_) | Part::SpSwatch(_) | Part::SpDir | Part::SpGrain | Part::SpStrength(_) | Part::SpDlPick | Part::SpDlClear | Part::SpShares | Part::SpCancel | Part::SpDone | Part::Edit(field::Which::Space)));
+                if over_card {
+                    if matches!(m, Mouse::Wheel(_)) {
+                        self.space_wheel(by);
+                    }
+                } else if let Some((r, _)) = self.out.list.filter(|(r, _)| r.contains(x, y)) {
                     let _ = r;
                     if matches!(m, Mouse::Wheel(_)) {
                         self.scroll_to += by;
