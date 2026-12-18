@@ -69,6 +69,21 @@ impl Style {
     }
 }
 
+/// A font's name kept for good, for `Face::Named` (the Font menu shows
+/// each font in itself). Each name is kept once.
+pub fn intern(name: &str) -> &'static str {
+    use std::{collections::HashSet, sync::Mutex};
+    static NAMES: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
+    let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    let set = names.get_or_insert_with(HashSet::new);
+    if let Some(n) = set.get(name) {
+        return n;
+    }
+    let n: &'static str = Box::leak(name.to_string().into_boxed_str());
+    set.insert(n);
+    n
+}
+
 /// The installed font out of `wanted`, else the last of them.
 fn first_installed(wanted: &[&str]) -> String {
     let have = crate::fonts::installed();

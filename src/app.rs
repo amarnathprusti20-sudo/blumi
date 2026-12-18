@@ -32,6 +32,14 @@ use crate::{
     store, switcher, ui_files,
 };
 
+/// Settings' own window drawn by blumi (the Rust interface): its
+/// composition tree and its interface, in place of its web page.
+pub struct SettingsUi {
+    comp: Compositor,
+    layer: Layer,
+    pub ui: std::cell::RefCell<crate::ui::Native>,
+}
+
 pub const UI_ID: ViewId = 0;
 pub const SETTINGS_ID: ViewId = 1;
 const FIRST_TAB: ViewId = 100;
@@ -454,6 +462,7 @@ pub struct App {
     session_dirty: bool,
     ui_dirty: bool,
     settings: Option<SettingsWindow>,
+    settings_ui: Option<SettingsUi>,
     /// The tab showing blumi://settings, once its page has said it's ready.
     settings_tab: Option<ViewId>,
     popups: Vec<Popup>,
@@ -536,6 +545,10 @@ pub struct App {
 pub const WM_FEEDS: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 8;
 /// An extension package fetched on its thread (EXT_JOBS holds it).
 pub const WM_EXT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 11;
+/// Find Extensions' search answered (ADDONS_DONE holds it).
+pub const WM_ADDONS: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 13;
+/// Find Extensions' answers, from their threads: (words, add-ons or why not).
+static ADDONS_DONE: std::sync::Mutex<Vec<(String, Result<Vec<Value>, String>)>> = std::sync::Mutex::new(Vec::new());
 
 type ExtJob = Result<(Vec<u8>, String, Option<String>), String>;
 static EXT_JOBS: std::sync::Mutex<Vec<ExtJob>> = std::sync::Mutex::new(Vec::new());
@@ -609,6 +622,7 @@ impl App {
             session_dirty: false,
             ui_dirty: true,
             settings: None,
+            settings_ui: None,
             settings_tab: None,
             popups: Vec::new(),
             last_middle: None,
@@ -2099,9 +2113,75 @@ impl App {
         }
     }
 
+    /// Find Extensions drawn by blumi said something.
+    fn addons_message(&mut self, m: &Value) {
+        match m["t"].as_str().unwrap_or("") {
+            "search" => {
+                let q: String = m["q"].as_str().unwrap_or("").chars().take(200).collect();
+                let hwnd = self.hwnd.0 as isize;
+                std::thread::spawn(move || {
+                    let url = crate::ui::addons_page::search_url(&q);
+                    let answer = crate::shield::custom::fetch(&url).and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| e.to_string())).map(|v| {
+                        let mut list = v["results"].as_array().cloned().unwrap_or_default();
+                        // Each icon, as the page's <img> loaded it.
+                        for a in &mut list {
+                            let icon = a["icon_url"].as_str().filter(|u| u.starts_with("https://")).map(str::to_string);
+                            if let Some(bytes) = icon.and_then(|u| crate::shield::custom::fetch(&u).ok()).filter(|b| b.len() < 512 * 1024) {
+                                a["icon_data"] = json!(format!("data:image/png;base64,{}", crate::extensions::base64(&bytes)));
+                            }
+                        }
+                        list
+                    });
+                    ADDONS_DONE.lock().unwrap_or_else(|e| e.into_inner()).push((q, answer));
+                    unsafe {
+                        let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(hwnd as *mut _)), WM_ADDONS, WPARAM(0), LPARAM(0));
+                    }
+                });
+            }
+            "extHave" => self.ext_tell_pages(false),
+            "extAdd" => {
+                let link = m["link"].as_str().unwrap_or("").chars().take(300).collect::<String>();
+                if crate::extensions::wanted(&link).is_none() {
+                    return self.ext_tell_pages(true);
+                }
+                self.notice("Adding the extension\u{2026}");
+                self.ext_install(&json!({"t": "extInstall", "how": "link", "text": link}));
+            }
+            // A link on the page, or the Chrome Web Store: the tab goes there.
+            "go" => {
+                if let Some(url) = m["url"].as_str().filter(|u| u.starts_with("https://")) {
+                    let id = self.active;
+                    self.navigate(id, url.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Find Extensions' searches answered.
+    pub fn addons_done(&mut self) {
+        let done: Vec<_> = std::mem::take(&mut *ADDONS_DONE.lock().unwrap_or_else(|e| e.into_inner()));
+        for (q, answer) in done {
+            let m = match answer {
+                Ok(list) => json!({"t": "addons", "q": q, "results": list}),
+                Err(e) => json!({"t": "addons", "q": q, "error": e}),
+            };
+            if let Some(n) = &self.native {
+                let mut n = n.borrow_mut();
+                n.receive(&m);
+                n.dirty = true;
+            }
+        }
+    }
+
     /// The store pages and blumi://extensions, told what blumi has now.
     fn ext_tell_pages(&mut self, failed: bool) {
         let ids = |src: &str| -> Vec<String> { self.extensions.iter().filter(|e| e.source == src).filter_map(|e| e.from.clone()).collect() };
+        if let Some(n) = &self.native {
+            let mut n = n.borrow_mut();
+            n.receive(&json!({"t": "extHave", "chrome": ids("chrome"), "firefox": ids("firefox"), "failed": failed}));
+            n.dirty = true;
+        }
         let msg = json!({"t": "extHave", "chrome": ids("chrome"), "firefox": ids("firefox"), "failed": failed}).to_string();
         let mut alive = Vec::new();
         for view in std::mem::take(&mut self.ext_watchers) {
@@ -2983,8 +3063,18 @@ impl App {
     /// Make the web view for a tab if it has none. It is made hidden; what
     /// it should show waits in `pending`.
     fn ensure_view(&mut self, id: ViewId) {
+        let native = self.native.is_some();
         let Some(t) = self.tab_mut(id) else { return };
         if t.view.is_some() || t.creating {
+            return;
+        }
+        // Settings and Find Extensions drawn by blumi itself have no page under them.
+        if native && (crate::engine::is_settings_page(&t.url) || crate::ui::addons_page::is_addons_page(&t.url)) {
+            t.pending = Pending::None;
+            t.loading = false;
+            if t.title.is_empty() {
+                t.title = if crate::engine::is_settings_page(&t.url) { "blumi Settings" } else { "Find Extensions" }.into();
+            }
             return;
         }
         t.creating = true;
@@ -3291,7 +3381,47 @@ impl App {
     }
 
     fn navigate(&mut self, id: ViewId, url: String) {
+        self.navigate_as(id, url, true);
+    }
+
+    /// A page blumi draws itself (Settings, Find Extensions), with no view.
+    fn drawn_page(&self, url: &str) -> bool {
+        self.native.is_some() && (crate::engine::is_settings_page(url) || crate::ui::addons_page::is_addons_page(url))
+    }
+
+    /// `navigate`; `step` is false for Back and Forward, which keep the
+    /// carried pages as they are.
+    fn navigate_as(&mut self, id: ViewId, url: String, step: bool) {
+        // Leaving a page blumi draws, or going to one: its view's history
+        // can't hold it, so the tab carries it.
+        let leaving = self.tab(id).map(|t| t.url.clone()).filter(|u| !u.is_empty() && *u != url);
+        let carry = step && (self.drawn_page(&url) || leaving.as_deref().map(|u| self.drawn_page(u)).unwrap_or(false));
+        // To Settings or Find Extensions drawn by blumi: the tab's page goes.
+        if self.drawn_page(&url) {
+            self.unload(id);
+            if let Some(t) = self.tab_mut(id) {
+                if let Some(old) = leaving.filter(|_| carry) {
+                    t.carried.back.push(old);
+                    t.carried.fwd.clear();
+                }
+                t.back = false;
+                t.forward = false;
+                t.url = url;
+                t.title.clear();
+                t.icon.clear();
+                t.blocked = None;
+                t.draft = false;
+            }
+            self.ensure_view(id);
+            self.ui_dirty = true;
+            self.session_dirty = true;
+            return;
+        }
         let Some(t) = self.tab_mut(id) else { return };
+        if let Some(old) = leaving.filter(|_| carry && t.view.is_none()) {
+            t.carried.back.push(old);
+            t.carried.fwd.clear();
+        }
         t.url = url.clone();
         t.blocked = None;
         t.draft = false;
@@ -3848,6 +3978,7 @@ impl App {
                 }
             }
             AppEvent::SettingsClosed => {
+                self.settings_ui = None;
                 if let Some(s) = self.settings.take() {
                     s.close();
                 }
@@ -3875,6 +4006,9 @@ impl App {
             self.push_state();
         }
         self.paint_native();
+        if self.settings_ui.as_ref().is_some_and(|s| s.ui.borrow().dirty) {
+            self.settings_paint();
+        }
         if self.session_dirty {
             self.session_dirty = false;
             crate::window::schedule_save(self.hwnd);
@@ -4399,7 +4533,36 @@ impl App {
         t.icon = name;
     }
 
+    /// Back or Forward to or from a page blumi draws: by navigating, as
+    /// the view can't. False when the step isn't one.
+    fn walk_drawn(&mut self, back: bool) -> bool {
+        let id = self.active;
+        let Some(t) = self.tab(id) else { return false };
+        if (back && t.back) || (!back && t.forward) {
+            return false;
+        }
+        let next = if back { t.carried.back.last() } else { t.carried.fwd.first() };
+        let Some(next) = next.cloned() else { return false };
+        if t.view.is_some() && !self.drawn_page(&next) {
+            return false;
+        }
+        let Some(t) = self.tab_mut(id) else { return false };
+        let here = t.url.clone();
+        if back {
+            t.carried.back.pop();
+            t.carried.fwd.insert(0, here);
+        } else {
+            t.carried.fwd.remove(0);
+            t.carried.back.push(here);
+        }
+        self.navigate_as(id, next, false);
+        true
+    }
+
     fn go_back(&mut self) {
+        if self.walk_drawn(true) {
+            return;
+        }
         let id = self.active;
         let Some(t) = self.tab_mut(id) else { return };
         if t.back {
@@ -4412,6 +4575,9 @@ impl App {
     }
 
     fn go_forward(&mut self) {
+        if self.walk_drawn(false) {
+            return;
+        }
         let id = self.active;
         let Some(t) = self.tab_mut(id) else { return };
         if !t.walk_carried(false, 1) {
@@ -5181,6 +5347,9 @@ impl App {
             s.show();
             return;
         }
+        if self.native.is_some() {
+            return self.open_settings_ui();
+        }
         match SettingsWindow::open(self.hwnd) {
             Ok(win) => {
                 let parent = win.hwnd;
@@ -5193,6 +5362,144 @@ impl App {
         }
     }
 
+    /// Settings' own window, drawn by blumi.
+    fn open_settings_ui(&mut self) {
+        let Ok(win) = SettingsWindow::open(self.hwnd) else { return };
+        let made = (|| -> windows::core::Result<SettingsUi> {
+            let comp = Compositor::new(win.hwnd)?;
+            let layer = comp.layer()?;
+            let ui = crate::ui::Native::new_window(&comp, &layer, win.hwnd)?;
+            Ok(SettingsUi { comp, layer, ui: std::cell::RefCell::new(ui) })
+        })();
+        match made {
+            Ok(ui) => {
+                self.settings = Some(win);
+                self.settings_ui = Some(ui);
+                self.ui_dirty = true;
+                self.push_state();
+                self.fit_settings();
+                self.settings_paint();
+            }
+            Err(_) => win.close(),
+        }
+    }
+
+    /// Settings' window drawn again if anything changed, and what it said
+    /// acted on.
+    pub fn settings_paint(&mut self) {
+        let Some(s) = &self.settings_ui else { return };
+        let said = std::mem::take(&mut s.ui.borrow_mut().outbox);
+        if !said.is_empty() {
+            for v in said {
+                if v["t"] == "prefsPage" {
+                    let m = v["m"].clone();
+                    self.settings_message(&m);
+                }
+            }
+            self.settle();
+        }
+        let (Some(s), Some(w)) = (&self.settings_ui, &self.settings) else { return };
+        let hwnd = w.hwnd();
+        let mut r = windows::Win32::Foundation::RECT::default();
+        let dpi = unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut r);
+            windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd).max(96)
+        };
+        let scale = dpi as f32 / 96.0;
+        let (cw, ch) = (r.right - r.left, r.bottom - r.top);
+        if cw <= 0 || ch <= 0 {
+            return;
+        }
+        let mut ui = s.ui.borrow_mut();
+        if !ui.dirty && !ui.animating() {
+            return;
+        }
+        s.layer.place(0.0, 0.0, cw as f32, ch as f32, 0.0, 0.0);
+        let _ = ui.paint(&s.comp, (cw, ch), scale);
+        let moving = ui.animating();
+        let caret = ui.caret_due();
+        let more = !ui.outbox.is_empty();
+        drop(ui);
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::SetTimer;
+            if let Some(ms) = caret {
+                SetTimer(Some(hwnd), crate::window::TIMER_CARET, ms, None);
+            }
+            if moving || more {
+                SetTimer(Some(hwnd), crate::window::TIMER_FRAME, 16, None);
+            }
+        }
+    }
+
+    /// Settings' window: its pointer, keys, focus and RichEdit's timers.
+    pub fn settings_mouse(&mut self, m: crate::engine::Mouse, p: POINT, keys: u32) {
+        let Some(s) = &self.settings_ui else { return };
+        let scale = self.settings.as_ref().map(|w| unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(w.hwnd()) }.max(96)).unwrap_or(96) as f32 / 96.0;
+        let out = s.ui.borrow_mut().mouse(m, p, scale, keys);
+        for v in out {
+            if v["t"] == "prefsPage" {
+                let m = v["m"].clone();
+                self.settings_message(&m);
+            }
+        }
+        self.settings_paint();
+        self.settle();
+    }
+
+    pub fn settings_key(&mut self, msg: u32, w: windows::Win32::Foundation::WPARAM, l: windows::Win32::Foundation::LPARAM) -> Option<windows::Win32::Foundation::LRESULT> {
+        let r = self.settings_ui.as_ref()?.ui.borrow_mut().key(msg, w, l);
+        self.settings_paint();
+        self.settle();
+        r
+    }
+
+    pub fn settings_focus(&mut self, on: bool) {
+        if let Some(s) = &self.settings_ui {
+            s.ui.borrow_mut().window_focus(on);
+        }
+        self.settings_paint();
+    }
+
+    pub fn settings_edit_timer(&mut self, id: usize) {
+        if let Some(s) = &self.settings_ui {
+            s.ui.borrow_mut().edit_timer(id);
+        }
+        self.settings_paint();
+    }
+
+    pub fn settings_frame(&mut self) {
+        if let Some(s) = &self.settings_ui {
+            s.ui.borrow_mut().dirty = true;
+        }
+        self.settings_paint();
+    }
+
+    /// Settings' window is drawn by blumi (not its web page).
+    pub fn settings_drawn(&self) -> bool {
+        self.settings_ui.is_some()
+    }
+
+    pub fn settings_cursor(&self) -> Option<windows::core::PCWSTR> {
+        self.settings_ui.as_ref()?.ui.borrow().cursor()
+    }
+
+    /// Whether `y` (client pixels) is on Settings' title band but off its
+    /// doors: there it moves the window.
+    pub fn settings_caption(&self, x: i32, y: i32) -> bool {
+        let Some(w) = &self.settings else { return false };
+        if self.settings_ui.is_none() {
+            return false;
+        }
+        let s = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(w.hwnd()) }.max(96) as f32 / 96.0;
+        let mut r = windows::Win32::Foundation::RECT::default();
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(w.hwnd(), &mut r);
+        }
+        let (x, y) = (x as f32 / s, y as f32 / s);
+        let doors = (r.right as f32 / s) - 7.0 - 3.0 * 26.0 - 2.0 * 2.0;
+        y < 40.0 && !(x >= doors && (7.0..33.0).contains(&y))
+    }
+
     /// Settings as a tab: the one already open in this space, else a new one.
     fn open_settings_tab(&mut self) {
         let open = self.tabs.iter().find(|t| crate::engine::is_settings_page(&t.url)).map(|t| t.id);
@@ -5203,7 +5510,13 @@ impl App {
 
     /// Whether Settings is open somewhere: its window, or a tab.
     fn settings_open(&self) -> bool {
-        self.settings.is_some() || self.settings_tab.is_some()
+        self.settings.is_some() || self.settings_tab.is_some() || self.native_settings_tab().is_some()
+    }
+
+    /// The tab showing Settings drawn by blumi (the Rust interface).
+    fn native_settings_tab(&self) -> Option<ViewId> {
+        self.native.as_ref()?;
+        self.tabs.iter().find(|t| crate::engine::is_settings_page(&t.url)).map(|t| t.id)
     }
 
     /// The window Settings' pickers and Windows Hello belong to.
@@ -5217,6 +5530,18 @@ impl App {
         if let Some(s) = &self.settings {
             s.post(json);
         }
+        if let (Some(ui), Ok(m)) = (&self.settings_ui, serde_json::from_str::<Value>(json)) {
+            let mut n = ui.ui.borrow_mut();
+            n.receive(&json!({"t": "settings", "m": m}));
+            n.dirty = true;
+        }
+        if self.native_settings_tab().is_some() {
+            if let (Some(n), Ok(m)) = (&self.native, serde_json::from_str::<Value>(json)) {
+                let mut n = n.borrow_mut();
+                n.receive(&json!({"t": "settings", "m": m}));
+                n.dirty = true;
+            }
+        }
         if let Some(view) = self.settings_tab.and_then(|id| self.tab(id)).and_then(|t| t.view.as_ref()) {
             if crate::engine::is_settings_page(&view.source()) {
                 let _ = view.post_json(json);
@@ -5227,11 +5552,12 @@ impl App {
     /// Settings › Opening › Settings opens changed: Settings moves there now.
     fn settings_moved(&mut self) {
         if self.prefs.settings_window {
-            if let Some(id) = self.settings_tab.take() {
+            if let Some(id) = self.settings_tab.take().or_else(|| self.native_settings_tab()) {
                 self.open_settings();
                 self.close(id);
             }
         } else if let Some(s) = self.settings.take() {
+            self.settings_ui = None;
             s.close();
             self.open_settings_tab();
         }
@@ -5240,12 +5566,26 @@ impl App {
     pub fn fit_settings(&self) {
         if let Some(s) = &self.settings {
             s.fit();
+            // Drawn by blumi: told whether it's maximised, drawn at its size.
+            if let Some(ui) = &self.settings_ui {
+                let max = unsafe { windows::Win32::UI::WindowsAndMessaging::IsZoomed(s.hwnd()).as_bool() };
+                let mut n = ui.ui.borrow_mut();
+                n.receive(&json!({"t": "settings", "m": {"t": "win", "max": max}}));
+                n.dirty = true;
+            }
         }
     }
 
     pub fn focus_settings(&self) {
         if let Some(s) = &self.settings {
-            s.focus();
+            if self.settings_ui.is_some() {
+                // Drawn by blumi: the window itself takes the keyboard.
+                unsafe {
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(s.hwnd()));
+                }
+            } else {
+                s.focus();
+            }
         }
     }
 
@@ -5412,6 +5752,18 @@ impl App {
             return;
         }
         match t {
+            // Find Extensions drawn by blumi: what addons.html would have sent.
+            "addonsPage" => {
+                let m = v["m"].clone();
+                self.addons_message(&m);
+            }
+            // Settings drawn by blumi in a tab: what settings.js would have sent.
+            "prefsPage" => {
+                if self.native_settings_tab().is_some() {
+                    let m = v["m"].clone();
+                    self.settings_message(&m);
+                }
+            }
             "log" => {
                 dlog!("js: {}", v["text"].as_str().unwrap_or(""));
             }
@@ -5971,6 +6323,12 @@ impl App {
     }
 
     fn post_ui(&self, v: Value) {
+        // Settings' window drawn by blumi reads the same state (its look).
+        if let (Some(s), true) = (&self.settings_ui, v["t"] == "state") {
+            let mut n = s.ui.borrow_mut();
+            n.receive(&v);
+            n.dirty = true;
+        }
         if let Some(n) = &self.native {
             n.borrow_mut().receive(&v);
         } else if let Some(ui) = &self.ui {
@@ -6296,6 +6654,7 @@ impl App {
     pub fn shutdown(&mut self) {
         self.save_session();
         self.history.save();
+        self.settings_ui = None;
         if let Some(s) = self.settings.take() {
             s.close();
         }

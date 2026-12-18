@@ -42,6 +42,8 @@ pub enum Act {
     Notice(String),
     /// Text to the clipboard (a bookmark's address).
     Copy(String),
+    /// A choice in Settings (its <select>s).
+    Pref(Value),
 }
 
 /// A row's icon (`.mi-icon`): an image, or the globe when there's none.
@@ -58,11 +60,13 @@ pub struct Item {
     pub on: bool,
     pub icon: Option<Icon>,
     pub keys: String,
+    /// Drawn in this font (Settings' Font list shows each in itself).
+    pub font: Option<&'static str>,
 }
 
 impl Item {
     pub fn new(label: impl Into<String>, act: Act, on: bool) -> Self {
-        Item { label: label.into(), act, on, icon: None, keys: String::new() }
+        Item { label: label.into(), act, on, icon: None, keys: String::new(), font: None }
     }
     pub fn post(label: impl Into<String>, v: Value, on: bool) -> Self {
         Item::new(label, Act::Post(v), on)
@@ -85,6 +89,10 @@ pub struct Menu {
     pub w: f32,
     pub items: Items,
     pub born: Instant,
+    /// Taller than the window allows: how far it is scrolled, and the most
+    /// it shows (a long list, like Settings' fonts).
+    pub scroll: f32,
+    pub max_h: f32,
 }
 
 impl Menu {
@@ -93,13 +101,19 @@ impl Menu {
     }
 
     pub fn rect(&self) -> R {
-        R::new(self.x, self.y, self.w, Self::height(&self.items))
+        R::new(self.x, self.y, self.w, Self::height(&self.items).min(self.max_h))
+    }
+
+    /// Scrolled by `by`, inside what it holds.
+    pub fn wheel(&mut self, by: f32) {
+        let most = (Self::height(&self.items) - self.rect().h).max(0.0);
+        self.scroll = (self.scroll + by).clamp(0.0, most);
     }
 
     /// The row `i`'s box inside the menu.
     pub fn row(&self, i: usize) -> R {
         let r = self.rect();
-        let y = r.y + 1.0 + PAD + self.items[..i].iter().map(|i| if i.is_some() { ROW } else { SEP }).sum::<f32>();
+        let y = r.y + 1.0 + PAD - self.scroll + self.items[..i].iter().map(|i| if i.is_some() { ROW } else { SEP }).sum::<f32>();
         R::new(r.x + 1.0 + PAD, y, r.w - 2.0 - 2.0 * PAD, if self.items[i].is_some() { ROW } else { SEP })
     }
 
@@ -192,14 +206,19 @@ impl Native {
             .map(|it| {
                 let icon = if it.icon.is_some() { 16.0 + 8.0 } else { 0.0 };
                 let keys = if it.keys.is_empty() { 0.0 } else { 8.0 + 24.0 + self.text.width(&it.keys, &Style::ui(12.0)) };
-                20.0 + icon + self.text.width(&it.label, &Style::ui(13.0)) + keys
+                let style = match it.font {
+                    Some(f) => Style { face: super::text::Face::Named(f), ..Style::ui(13.0) },
+                    None => Style::ui(13.0),
+                };
+                20.0 + icon + self.text.width(&it.label, &style) + keys
             })
             .fold(0.0f32, f32::max)
             .min(MAX_ROW);
         let w = (row + 2.0 * PAD + 2.0).max(MIN_WIDTH);
-        let h = Menu::height(&items);
         let (vw, vh) = self.size;
-        self.menu = Some(Menu { anchor: (x, y), x: x.min(vw - w - 6.0), y: y.min(vh - h - 6.0), w, items, born: Instant::now() });
+        let max_h = (vh - 12.0).max(ROW * 3.0);
+        let h = Menu::height(&items).min(max_h);
+        self.menu = Some(Menu { anchor: (x, y), x: x.min(vw - w - 6.0), y: y.min(vh - h - 6.0), w, items, born: Instant::now(), scroll: 0.0, max_h });
         self.hover = None;
         self.dirty = true;
     }
@@ -232,6 +251,7 @@ impl Native {
             Act::Copy(text) => {
                 crate::clip::set_text(self.hwnd, &text);
             }
+            Act::Pref(v) => self.pref_do(&v),
         }
     }
 

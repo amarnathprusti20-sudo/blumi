@@ -283,8 +283,13 @@ impl<'a, K: Clone> Painter<'a, K> {
     /// cut off at `r`'s edges; the caret too when `caret`. `ground` is what
     /// it sits on (RichEdit's colours are opaque).
     pub fn edit(&self, e: &Edit, r: R, size: f32, ink: Rgba, sel: Rgba, ground: Rgba, caret: bool) {
+        self.edit_in(e, r, size, None, ink, sel, ground, caret)
+    }
+
+    /// `edit` in a font of its own (Settings' filters are monospace).
+    pub fn edit_in(&self, e: &Edit, r: R, size: f32, font: Option<&str>, ink: Rgba, sel: Rgba, ground: Rgba, caret: bool) {
         let d = self.px(r);
-        let family = self.text.ui_family();
+        let family = font.map(str::to_string).unwrap_or_else(|| self.text.ui_family());
         let px = size * self.scale;
         let line = self.text.line_px(&family, px).ceil();
         let top = ((d.top + d.bottom) / 2.0 - line / 2.0).round();
@@ -293,7 +298,9 @@ impl<'a, K: Clone> Painter<'a, K> {
             [k(c.0, ground.0), k(c.1, ground.1), k(c.2, ground.2)]
         };
         e.set_look(&Look { family, px, weight: 400, ink: over(ink), sel: over(sel), ground: over(ground) });
-        e.place(windows::Win32::Foundation::RECT { left: d.left.round() as i32, top: top as i32, right: d.right.round() as i32, bottom: (top + line) as i32 });
+        // One line sits in the middle of `r`; several fill it from the top.
+        let (top, bottom) = if e.lines() { (d.top.round(), d.bottom.round()) } else { (top, top + line) };
+        e.place(windows::Win32::Foundation::RECT { left: d.left.round() as i32, top: top as i32, right: d.right.round() as i32, bottom: bottom as i32 });
         unsafe { self.ctx.PushAxisAlignedClip(&d, windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED) };
         let rt: &ID2D1RenderTarget = self.ctx;
         if let Some(c) = e.draw(rt, caret) {

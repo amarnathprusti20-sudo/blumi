@@ -99,6 +99,12 @@ pub struct Frame<'a> {
     pub glance: Option<&'a GlanceCard>,
     pub peek: Option<&'a PeekBox>,
     pub bm: Option<&'a Bm>,
+    /// Settings, while a tab shows it.
+    pub prefs: Option<&'a crate::ui::prefs_page::PrefsPage>,
+    /// Drawing Settings' own window.
+    pub window_page: bool,
+    /// Find Extensions, while a tab shows it.
+    pub addons: Option<&'a crate::ui::addons_page::AddonsPage>,
     /// The window in CSS pixels.
     pub w: f32,
     pub h: f32,
@@ -156,6 +162,9 @@ impl<'a> Frame<'a> {
     }
 
     pub fn paint(&self, p: &mut Painter<Part>, out: &mut Out) {
+        if self.window_page {
+            return self.window_page(p, out);
+        }
         if on(&self.s["fullscreen"]) {
             return; // body.full: only the page
         }
@@ -178,6 +187,8 @@ impl<'a> Frame<'a> {
         self.seams(p, out, false);
         self.page_row(p, out);
         self.blank_page(p, out);
+        self.prefs_page(p, out);
+        self.addons_page(p, out);
         // The seams' grips stand over the pages (z-index 4).
         self.seams(p, out, true);
         if self.sidebar() {
@@ -1148,6 +1159,87 @@ impl<'a> Frame<'a> {
         self.field_centre(p, out, f, Which::Blank, r.x, r.w, r.y + r.h / 2.0 - 85.0);
     }
 
+    /// Settings' own window (settings.html): the title band with its
+    /// doors on the right, the page under it, and a menu over both.
+    fn window_page(&self, p: &mut Painter<Part>, out: &mut Out) {
+        let t = self.t;
+        p.fill(R::new(0.0, 0.0, self.w, self.h), t.frame);
+        let Some(page) = self.prefs else { return };
+        let mut x = self.w - 7.0 - 26.0;
+        let max = if page.max { super::glyph::RESTORE } else { super::glyph::MAX };
+        for (g, part) in [(super::glyph::CLOSE, Part::Close), (max, Part::Max), (super::glyph::MIN, Part::Min)] {
+            self.door(p, R::new(x, 7.0, 26.0, 26.0), &g.to_string(), 10.0, part, false);
+            x -= 26.0 + 2.0;
+        }
+        let focus = match self.typing.focus {
+            Some(Which::Pref(b)) => Some(b),
+            _ => None,
+        };
+        let look = crate::ui::prefs_page::Look { hover: self.hover, pressed: self.pressed, focus, caret: self.typing.caret, focus_addons: false };
+        page.paint(p, R::new(0.0, 40.0, self.w, (self.h - 40.0).max(0.0)), t, &look);
+        if let Some(m) = self.menu {
+            self.menu(p, m);
+        }
+        let _ = out;
+    }
+
+    /// Settings in the active tab: drawn where its page would be, and the
+    /// pointer there is the interface's (the tab has no page of its own).
+    fn prefs_page(&self, p: &mut Painter<Part>, out: &mut Out) {
+        let Some(page) = self.prefs else { return };
+        let Some(tab) = super::active(self.s) else { return };
+        if !crate::engine::is_settings_page(tab["url"].as_str().unwrap_or("")) {
+            return;
+        }
+        let card = rect_of(&self.s["card"]);
+        let hole = rect_of(&self.s["hole"]);
+        let r = self.s["split"]["pages"].as_array().and_then(|ps| ps.iter().find(|x| x["id"] == self.s["active"])).map(rect_of).unwrap_or(card);
+        if r.w <= 0.0 || r.h <= 0.0 {
+            return;
+        }
+        let focus = match self.typing.focus {
+            Some(Which::Pref(b)) => Some(b),
+            _ => None,
+        };
+        let look = crate::ui::prefs_page::Look { hover: self.hover, pressed: self.pressed, focus, caret: self.typing.caret, focus_addons: false };
+        let cards = self.sidebar() && on(self.p("layout.cards"));
+        if cards {
+            let clip = if card.y > hole.y { R::new(r.x, r.y - 10.0, r.w, r.h + 10.0) } else { r };
+            p.push_layer(1.0, Some((clip, 10.0)), None);
+            page.paint(p, r, self.t, &look);
+            p.pop_layer();
+        } else {
+            page.paint(p, r, self.t, &look);
+        }
+        out.capture.push(r);
+    }
+
+    /// Find Extensions in the active tab, drawn where its page would be.
+    fn addons_page(&self, p: &mut Painter<Part>, out: &mut Out) {
+        let Some(page) = self.addons else { return };
+        let Some(tab) = super::active(self.s) else { return };
+        if !crate::ui::addons_page::is_addons_page(tab["url"].as_str().unwrap_or("")) {
+            return;
+        }
+        let card = rect_of(&self.s["card"]);
+        let hole = rect_of(&self.s["hole"]);
+        let r = self.s["split"]["pages"].as_array().and_then(|ps| ps.iter().find(|x| x["id"] == self.s["active"])).map(rect_of).unwrap_or(card);
+        if r.w <= 0.0 || r.h <= 0.0 {
+            return;
+        }
+        let look = crate::ui::prefs_page::Look { hover: self.hover, pressed: self.pressed, focus: None, caret: self.typing.caret, focus_addons: self.typing.focus == Some(Which::Addons) };
+        let cards = self.sidebar() && on(self.p("layout.cards"));
+        if cards {
+            let clip = if card.y > hole.y { R::new(r.x, r.y - 10.0, r.w, r.h + 10.0) } else { r };
+            p.push_layer(1.0, Some((clip, 10.0)), None);
+            page.paint(p, r, self.t.dark, &look, self.images);
+            p.pop_layer();
+        } else {
+            page.paint(p, r, self.t.dark, &look, self.images);
+        }
+        out.capture.push(r);
+    }
+
     /// The field and its list, centred across `x`..`x + w` from `top`
     /// (`.center` of #blank and #float).
     fn field_centre(&self, p: &mut Painter<Part>, _out: &mut Out, f: &Field, which: Which, x: f32, w: f32, top: f32) {
@@ -1332,8 +1424,12 @@ impl<'a> Frame<'a> {
             p.outline(r, 10.0, t.hairline, 1.0);
             // A press on the menu but not on a row it can act on stays in it.
             p.hit(r, Part::MenuBox);
+            p.push_clip(r.inset(1.0));
             for (i, it) in m.items.iter().enumerate() {
                 let row = m.row(i);
+                if row.bottom() < r.y || row.y > r.bottom() {
+                    continue;
+                }
                 let Some(it) = it else {
                     p.fill(R::new(row.x + 6.0, row.y + 4.0, row.w - 12.0, 1.0), t.hairline);
                     continue;
@@ -1360,14 +1456,19 @@ impl<'a> Frame<'a> {
                 let right = row.right() - 10.0;
                 let kw = if it.keys.is_empty() { 0.0 } else { p.width(&it.keys, &Style::ui(12.0)) };
                 let lw = (right - x - if kw > 0.0 { kw + 32.0 } else { 0.0 }).max(0.0);
-                p.text(&it.label, &Style::ui(13.0), R::new(x, row.y, lw, row.h), t.ink.alpha(a));
+                let style = match it.font {
+                    Some(f) => Style { face: crate::ui::text::Face::Named(f), ..Style::ui(13.0) },
+                    None => Style::ui(13.0),
+                };
+                p.text(&it.label, &style, R::new(x, row.y, lw, row.h), t.ink.alpha(a));
                 if kw > 0.0 {
                     p.text(&it.keys, &Style::ui(12.0), R::new(right - kw, row.y, kw + 1.0, row.h), t.ink.alpha(a * 0.55));
                 }
                 if it.on {
-                    p.hit(row, part);
+                    p.hit(row.clip(&r), part);
                 }
             }
+            p.pop_clip();
         });
         p.pop_layer();
         let _ = menus::PAD;

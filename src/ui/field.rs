@@ -41,6 +41,10 @@ pub enum Which {
     /// The bookmarks list's search, and its card's name.
     BmSearch,
     BmName,
+    /// One of Settings' boxes.
+    Pref(super::prefs_page::BoxId),
+    /// Find Extensions' search.
+    Addons,
 }
 
 pub const PLACEHOLDER_ADDRESS: &str = "Enter a web address";
@@ -214,7 +218,7 @@ impl Native {
         match w {
             Which::Blank => self.blank.as_mut(),
             Which::Field => self.field.as_mut(),
-            Which::Rename | Which::Ask | Which::Ask2 | Which::Space | Which::BmSearch | Which::BmName => None,
+            Which::Rename | Which::Ask | Which::Ask2 | Which::Space | Which::BmSearch | Which::BmName | Which::Pref(_) | Which::Addons => None,
         }
     }
 
@@ -228,14 +232,25 @@ impl Native {
             Which::Space => self.space_card.as_ref().and_then(|c| c.name.as_ref()),
             Which::BmSearch => self.bm.as_ref().map(|b| &b.search),
             Which::BmName => self.bm.as_ref().and_then(|b| b.name.as_ref().map(|n| &n.1)),
+            Which::Pref(b) => self.prefs.as_ref().and_then(|p| p.boxes.get(&b)),
+            Which::Addons => self.addons.as_ref().map(|a| &a.search),
         }
     }
 
     /// Keyboard focus to a text box (or away from all), as the page moved
     /// its focus; RichEdit shows its caret only while the window has it.
     pub(super) fn focus_edit(&mut self, w: Option<Which>) {
+        // A Settings box left: its onchange.
+        if let Some(Which::Pref(b)) = self.focus {
+            if w != self.focus {
+                if let Some(p) = self.prefs.as_mut() {
+                    p.left(b);
+                }
+            }
+        }
         self.focus = w;
-        for x in [Which::Blank, Which::Field, Which::Rename, Which::Ask, Which::Ask2, Which::Space, Which::BmSearch, Which::BmName] {
+        let prefs: Vec<Which> = self.prefs.as_ref().map(|p| p.boxes.keys().map(|b| Which::Pref(*b)).collect()).unwrap_or_default();
+        for x in [Which::Blank, Which::Field, Which::Rename, Which::Ask, Which::Ask2, Which::Space, Which::BmSearch, Which::BmName, Which::Addons].into_iter().chain(prefs) {
             let on = self.win_focus && w == Some(x);
             if let Some(e) = self.edit_of(x) {
                 e.focus(on);
@@ -686,18 +701,25 @@ impl Native {
                     Which::Rename => self.rename_key(msg, w.0, l),
                     Which::Ask | Which::Ask2 | Which::Space => self.ask_key(which, msg, w.0, l),
                     Which::BmSearch | Which::BmName => self.bm_key(which, msg, w.0, l),
+                    Which::Pref(b) => self.pref_key(b, msg, w.0, l),
+                    Which::Addons => self.addons_key(msg, w.0, l),
                     _ => self.field_key(which, msg, w.0, l),
                 };
                 self.dirty = true;
                 taken.then_some(LRESULT(0))
             }
             WM_CHAR => {
-                // Enter, Esc and Tab were keys, not text.
-                if matches!(w.0, 0x0D | 0x0A | 0x1B | 0x09) {
+                // Enter, Esc and Tab were keys, not text (Enter is a new
+                // line in My filters).
+                let lines = which == Which::Pref(super::prefs_page::BoxId::Mine);
+                if matches!(w.0, 0x1B | 0x09) || (matches!(w.0, 0x0D | 0x0A) && !lines) {
                     return Some(LRESULT(0));
                 }
                 let e = self.edit_of(which)?;
                 let r = e.send(msg, w, l);
+                if let (Which::Pref(b), Some(p)) = (which, self.prefs.as_mut()) {
+                    p.typed(b);
+                }
                 if matches!(which, Which::Blank | Which::Field) {
                     // Ctrl+Backspace's character deletes too.
                     self.after_input(which, w.0 == 0x7F || w.0 == 0x08);
@@ -829,10 +851,16 @@ impl Native {
 
     /// When the caret next turns on or off, if a box has it.
     pub fn caret_due(&self) -> Option<u32> {
-        let w = self.focus.filter(|_| self.win_focus)?;
-        self.edit_of(w)?;
-        let b = super::edit::blink_ms() as u128;
-        Some((b - self.caret_epoch.elapsed().as_millis() % b) as u32 + 1)
+        // A password Settings shows goes when its time is up.
+        let shown = self.prefs.as_ref().and_then(|p| p.due());
+        let caret = self.focus.filter(|_| self.win_focus).and_then(|w| self.edit_of(w)).map(|_| {
+            let b = super::edit::blink_ms() as u128;
+            (b - self.caret_epoch.elapsed().as_millis() % b) as u32 + 1
+        });
+        match (caret, shown) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 }
 

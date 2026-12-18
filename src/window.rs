@@ -741,6 +741,13 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 with_app(|app| app.push_prefs_to_settings());
                 LRESULT(0)
             }
+            crate::app::WM_ADDONS => {
+                with_app(|app| {
+                    app.addons_done();
+                    app.settle();
+                });
+                LRESULT(0)
+            }
             crate::app::WM_EXT => {
                 with_app(|app| {
                     app.ext_jobs_done();
@@ -897,14 +904,130 @@ pub extern "system" fn popup_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
 }
 
+thread_local! {
+    /// The pointer is being followed out of Settings' window (WM_MOUSELEAVE).
+    static SETTINGS_TRACKING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Settings' window drawn by blumi: the pointer to its interface.
+fn settings_mouse(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
+    let keys = (wparam.0 & 0xFFFF) as u32;
+    let mut p = POINT { x: lo(lparam.0), y: hi(lparam.0) };
+    let ev = match msg {
+        WM_MOUSEMOVE => Mouse::Move,
+        WM_LBUTTONDOWN => Mouse::Down(Button::Left),
+        WM_RBUTTONDOWN => Mouse::Down(Button::Right),
+        WM_MBUTTONDOWN => Mouse::Down(Button::Middle),
+        WM_LBUTTONUP => Mouse::Up(Button::Left),
+        WM_RBUTTONUP => Mouse::Up(Button::Right),
+        WM_MBUTTONUP => Mouse::Up(Button::Middle),
+        WM_LBUTTONDBLCLK => Mouse::Double(Button::Left),
+        WM_RBUTTONDBLCLK => Mouse::Double(Button::Right),
+        WM_MBUTTONDBLCLK => Mouse::Double(Button::Middle),
+        WM_MOUSELEAVE => {
+            SETTINGS_TRACKING.with(|t| t.set(false));
+            Mouse::Leave
+        }
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+            unsafe {
+                let _ = ScreenToClient(hwnd, &mut p);
+            }
+            let d = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
+            if msg == WM_MOUSEWHEEL { Mouse::Wheel(d) } else { Mouse::HWheel(d) }
+        }
+        _ => return,
+    };
+    if !matches!(ev, Mouse::Leave) && !SETTINGS_TRACKING.with(|t| t.replace(true)) {
+        let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+        unsafe {
+            let _ = TrackMouseEvent(&mut tme);
+        }
+    }
+    unsafe {
+        match ev {
+            // The keyboard comes with a press, and the pointer is held.
+            Mouse::Down(_) | Mouse::Double(_) => {
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(hwnd));
+                SetCapture(hwnd);
+            }
+            Mouse::Up(_) if keys & (0x0001 | 0x0002 | 0x0010) == 0 => {
+                let _ = ReleaseCapture();
+            }
+            _ => {}
+        }
+    }
+    with_app(|app| app.settings_mouse(ev, p, keys));
+}
+
 pub extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // Drawn by blumi: its title band moves the window, off the doors.
+    if msg == WM_NCHITTEST {
+        let r = own_frame(hwnd, msg, wparam, lparam).unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) });
+        if r.0 as u32 == HTCLIENT {
+            let mut p = POINT { x: lo(lparam.0), y: hi(lparam.0) };
+            unsafe {
+                let _ = ScreenToClient(hwnd, &mut p);
+            }
+            if with_app(|app| app.settings_caption(p.x, p.y)) == Some(true) {
+                return LRESULT(HTCAPTION as isize);
+            }
+        }
+        return r;
+    }
     if let Some(r) = own_frame(hwnd, msg, wparam, lparam) {
         return r;
+    }
+    let drawn = with_app(|app| app.settings_drawn()) == Some(true);
+    if drawn {
+        unsafe {
+            match msg {
+                WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_LBUTTONDBLCLK
+                | WM_RBUTTONDBLCLK | WM_MBUTTONDBLCLK | WM_MOUSELEAVE | WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+                    settings_mouse(hwnd, msg, wparam, lparam);
+                    return LRESULT(0);
+                }
+                WM_SETCURSOR if (lparam.0 & 0xFFFF) as u32 == HTCLIENT => {
+                    if let Some(Some(c)) = with_app(|app| app.settings_cursor()) {
+                        if let Ok(h) = LoadCursorW(None, c) {
+                            SetCursor(Some(h));
+                            return LRESULT(1);
+                        }
+                    }
+                    return DefWindowProcW(hwnd, msg, wparam, lparam);
+                }
+                WM_SETFOCUS | WM_KILLFOCUS => {
+                    with_app(|app| app.settings_focus(msg == WM_SETFOCUS));
+                    return LRESULT(0);
+                }
+                WM_KEYDOWN | WM_KEYUP | WM_CHAR | WM_IME_STARTCOMPOSITION | WM_IME_ENDCOMPOSITION | WM_IME_COMPOSITION | WM_IME_SETCONTEXT | WM_IME_NOTIFY
+                | WM_IME_CONTROL | WM_IME_COMPOSITIONFULL | WM_IME_SELECT | WM_IME_CHAR | WM_IME_REQUEST | WM_IME_KEYDOWN | WM_IME_KEYUP | WM_INPUTLANGCHANGE => {
+                    return match with_app(|app| app.settings_key(msg, wparam, lparam)).flatten() {
+                        Some(r) => r,
+                        None => DefWindowProcW(hwnd, msg, wparam, lparam),
+                    };
+                }
+                WM_TIMER if (crate::ui::edit::TIMER_BASE..crate::ui::edit::TIMER_BASE + 0x100).contains(&wparam.0) => {
+                    with_app(|app| app.settings_edit_timer(wparam.0 - crate::ui::edit::TIMER_BASE));
+                    return LRESULT(0);
+                }
+                WM_TIMER if wparam.0 == TIMER_FRAME || wparam.0 == TIMER_CARET => {
+                    let _ = KillTimer(Some(hwnd), wparam.0);
+                    with_app(|app| app.settings_frame());
+                    return LRESULT(0);
+                }
+                _ => {}
+            }
+        }
     }
     unsafe {
         match msg {
             WM_SIZE => {
-                if with_app(|app| app.fit_settings()).is_none() {
+                if with_app(|app| {
+                    app.fit_settings();
+                    app.settings_paint();
+                })
+                .is_none()
+                {
                     events::post(AppEvent::Relayout);
                 }
                 LRESULT(0)

@@ -39,6 +39,7 @@ use windows::{
 
 const TXTBIT_RICHTEXT: u32 = 0x1;
 const TXTBIT_MULTILINE: u32 = 0x2;
+const TXTBIT_USEPASSWORD: u32 = 0x10;
 const TXTBIT_HIDESELECTION: u32 = 0x20;
 const TXTBIT_SAVESELECTION: u32 = 0x40;
 const TXTBIT_AUTOWORDSEL: u32 = 0x80;
@@ -144,6 +145,8 @@ struct State {
     caret: Cell<Option<RECT>>,
     caret_size: Cell<(i32, i32)>,
     caret_shown: Cell<bool>,
+    /// TXTBIT_MULTILINE | TXTBIT_WORDWRAP, TXTBIT_USEPASSWORD, as set_mode chose.
+    mode: Cell<u32>,
 }
 
 #[implement(ITextHost2X)]
@@ -264,8 +267,12 @@ impl ITextHostX_Impl for Host_Impl {
         unsafe { *bars = ES_AUTOHSCROLL };
         S_OK
     }
-    unsafe fn TxGetPasswordChar(&self, _: *mut u16) -> HRESULT {
-        S_FALSE
+    unsafe fn TxGetPasswordChar(&self, ch: *mut u16) -> HRESULT {
+        if self.st.mode.get() & TXTBIT_USEPASSWORD == 0 {
+            return S_FALSE;
+        }
+        unsafe { *ch = 0x2022 };
+        S_OK
     }
     unsafe fn TxGetAcceleratorPos(&self, cp: *mut i32) -> HRESULT {
         unsafe { *cp = -1 };
@@ -283,7 +290,7 @@ impl ITextHostX_Impl for Host_Impl {
     unsafe fn TxGetPropertyBits(&self, mask: u32, bits: *mut u32) -> HRESULT {
         // Plain text on one line, drawn with DirectWrite; the selection hides
         // when the field isn't focused, as an <input>'s does.
-        let on = TXTBIT_D2DDWRITE | TXTBIT_HIDESELECTION | TXTBIT_AUTOWORDSEL | TXTBIT_DISABLEDRAG | TXTBIT_SAVESELECTION;
+        let on = TXTBIT_D2DDWRITE | TXTBIT_HIDESELECTION | TXTBIT_AUTOWORDSEL | TXTBIT_DISABLEDRAG | TXTBIT_SAVESELECTION | self.st.mode.get();
         unsafe { *bits = on & mask };
         S_OK
     }
@@ -409,6 +416,7 @@ impl Edit {
             caret: Cell::new(None),
             caret_size: Cell::new((1, 0)),
             caret_shown: Cell::new(false),
+            mode: Cell::new(0),
         });
         let host: ITextHost2X = Host { st: st.clone() }.into();
         unsafe {
@@ -442,6 +450,26 @@ impl Edit {
             let _ = self.svc.OnTxPropertyBitsChange(TXTBIT_CHARFORMATCHANGE, TXTBIT_CHARFORMATCHANGE);
         }
         self.st.dirty.set(true);
+    }
+
+    /// Several lines that wrap (a <textarea>), and dots for what is typed
+    /// (<input type=password>).
+    pub fn set_mode(&self, lines: bool, password: bool) {
+        let mode = if lines { TXTBIT_MULTILINE | TXTBIT_WORDWRAP } else { 0 } | if password { TXTBIT_USEPASSWORD } else { 0 };
+        if mode == self.st.mode.get() {
+            return;
+        }
+        self.st.mode.set(mode);
+        unsafe {
+            let mask = TXTBIT_MULTILINE | TXTBIT_WORDWRAP | TXTBIT_USEPASSWORD;
+            let _ = self.svc.OnTxPropertyBitsChange(mask, mode);
+        }
+        self.st.dirty.set(true);
+    }
+
+    /// Several lines (set_mode's `lines`).
+    pub fn lines(&self) -> bool {
+        self.st.mode.get() & TXTBIT_MULTILINE != 0
     }
 
     pub fn look(&self) -> Look {

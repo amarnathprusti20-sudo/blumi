@@ -56,7 +56,12 @@ impl SettingsWindow {
             crate::window::set_dark(hwnd, &crate::prefs::Prefs::load().look);
             // Apply the frame change (WM_NCCALCSIZE drops the caption).
             let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
-            let _ = ShowWindow(hwnd, SW_SHOW);
+            // Debug test runs never take the foreground.
+            if cfg!(debug_assertions) && std::env::var_os("BLUMI_QUIET").is_some() {
+                crate::window::show_quietly(hwnd);
+            } else {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
             Ok(Self { hwnd, view: None })
         }
     }

@@ -17,7 +17,9 @@ pub mod glance;
 pub mod images;
 pub mod cards;
 pub mod menu;
+pub mod addons_page;
 pub mod paint;
+pub mod prefs_page;
 pub mod space;
 pub mod text;
 pub mod theme;
@@ -103,6 +105,13 @@ pub enum Part {
     FieldBox,
     /// The blank tab's page.
     BlankPage,
+    /// Settings: its page, a control (what it does), the width slider.
+    PrefPage,
+    Pref(Value),
+    PrefSlider,
+    /// Find Extensions: its page, and what a press there does.
+    AddonsPage,
+    Addons(Value),
     /// A row in the native context menu.
     Menu(usize),
     /// The menu's padding, separators and disabled rows.
@@ -273,6 +282,12 @@ pub struct Native {
     held: bool,
     /// The line at the bottom (#notice): its text and when it came.
     notice: Option<(String, Instant)>,
+    /// Settings, while a tab shows it (always, in Settings' own window).
+    prefs: Option<prefs_page::PrefsPage>,
+    /// This draws Settings' own window, not the main one.
+    window_page: bool,
+    /// Find Extensions, while a tab shows it.
+    addons: Option<addons_page::AddonsPage>,
 }
 
 /// A state value by key, as `P(k)` in app.js reads a setting.
@@ -347,7 +362,18 @@ impl Native {
             hold: None,
             held: false,
             notice: None,
+            prefs: None,
+            window_page: false,
+            addons: None,
         })
+    }
+
+    /// The interface of Settings' own window: its title band and the page.
+    pub fn new_window(comp: &Compositor, layer: &Layer, hwnd: windows::Win32::Foundation::HWND) -> windows::core::Result<Self> {
+        let mut n = Self::new(comp, layer, hwnd)?;
+        n.window_page = true;
+        n.prefs = Some(prefs_page::PrefsPage::new(hwnd, n.text.ui_family(), false));
+        Ok(n)
     }
 
     fn sidebar(&self) -> bool {
@@ -413,6 +439,24 @@ impl Native {
             "rewind" => self.got_rewind(m),
             "notice" => self.show_notice(m["text"].as_str().unwrap_or("")),
             "preview" => self.got_preview(m),
+            // For Find Extensions in a tab (what addons.html was sent).
+            "addons" | "extHave" => {
+                if let Some(a) = self.addons.as_mut() {
+                    a.receive(m);
+                    self.dirty = true;
+                }
+            }
+            // For Settings in a tab (what settings.js was sent).
+            "settings" => {
+                let focus = match self.focus {
+                    Some(field::Which::Pref(b)) => Some(b),
+                    _ => None,
+                };
+                if let Some(p) = self.prefs.as_mut() {
+                    p.receive(&m["m"], focus);
+                    self.dirty = true;
+                }
+            }
             // Debug builds: Rename… from the tab's menu (piece 4) for tests.
             "debugRename" if cfg!(debug_assertions) => {
                 if let Some(id) = m["id"].as_u64() {
@@ -463,7 +507,7 @@ impl Native {
 
     /// Still moving: blumi draws again on the next frame.
     pub fn animating(&self) -> bool {
-        self.fx.borrow().busy.get() || self.slide_tw.is_some() || !self.ghosts.is_empty() || !self.moves.is_empty() || self.out.spinning || self.menu.as_ref().is_some_and(menu::Menu::animating) || self.hold.is_some() || self.notice.is_some() || self.site_flip.is_some() || self.glance_waiting() || !self.outbox.is_empty()
+        self.fx.borrow().busy.get() || self.slide_tw.is_some() || !self.ghosts.is_empty() || !self.moves.is_empty() || self.out.spinning || self.menu.as_ref().is_some_and(menu::Menu::animating) || self.hold.is_some() || self.notice.is_some() || self.site_flip.is_some() || self.glance_waiting() || !self.outbox.is_empty() || self.prefs.as_ref().is_some_and(|p| p.slider.is_some())
     }
 
     /// The pointer's shape over the interface, if not the arrow.
@@ -562,6 +606,10 @@ impl Native {
         self.veils_sync();
         self.spread_sync();
         self.bm_sync();
+        self.prefs_sync();
+        if !self.window_page {
+            self.addons_sync();
+        }
         self.fx.borrow().busy.set(false);
         let theme = self.theme();
         let (vw, vh) = (w as f32 / scale, h as f32 / scale);
@@ -578,7 +626,8 @@ impl Native {
         let _ = self.gfx.draw(comp, w as u32, h as u32, |ctx: &ID2D1DeviceContext| {
             images.borrow_mut().use_device(ctx);
             let mut p = Painter::new(ctx, text, scale, theme.dark);
-            let f = Frame { s, t: &theme, hover: hover.as_ref(), pressed: pressed.as_ref(), fx, images, view: &view, typing, menu: self.menu.as_ref(), notice: self.notice.as_ref(), veils: self.veils.as_ref(), spread: self.spread.as_ref(), glance: self.glance.card.as_ref(), peek: self.peek.shown.as_ref(), bm: self.bm.as_ref(), w: vw, h: vh };
+            let prefs = self.prefs.as_ref();
+            let f = Frame { addons: self.addons.as_ref(), window_page: self.window_page, prefs, s, t: &theme, hover: hover.as_ref(), pressed: pressed.as_ref(), fx, images, view: &view, typing, menu: self.menu.as_ref(), notice: self.notice.as_ref(), veils: self.veils.as_ref(), spread: self.spread.as_ref(), glance: self.glance.card.as_ref(), peek: self.peek.shown.as_ref(), bm: self.bm.as_ref(), w: vw, h: vh };
             f.paint(&mut p, &mut out);
             hits = std::mem::take(&mut p.hits);
         });
@@ -818,6 +867,24 @@ impl Native {
             self.dirty = true;
             return std::mem::take(&mut self.outbox);
         }
+        // Settings' width slider, held wherever the pointer goes.
+        if self.prefs.as_ref().is_some_and(|p| p.slider.is_some()) {
+            match m {
+                Mouse::Move => {
+                    self.pref_slide(x, false);
+                    return std::mem::take(&mut self.outbox);
+                }
+                Mouse::Up(Button::Left) | Mouse::Leave => {
+                    self.pref_slide(x, true);
+                    return std::mem::take(&mut self.outbox);
+                }
+                _ => {}
+            }
+        }
+        if let (Mouse::Down(Button::Left) | Mouse::Double(Button::Left), Some(Part::PrefSlider)) = (m, &at) {
+            self.pref_slide(x, false);
+            return std::mem::take(&mut self.outbox);
+        }
         if let (Mouse::Down(Button::Left) | Mouse::Double(Button::Left), Some(part)) = (m, &at) {
             match part {
                 Part::Sugg(i) => {
@@ -943,6 +1010,23 @@ impl Native {
                                 let a = self.s["pwFill"]["accounts"][*i].clone();
                                 self.post(json!({"t": "pwFillGo", "account": a}));
                             }
+                            Part::Pref(v) => {
+                                let v = v.clone();
+                                self.pref_do(&v)
+                            }
+                            Part::Addons(v) => {
+                                let v = v.clone();
+                                self.addons_do(&v)
+                            }
+                            // Settings' window's doors (settings.js's `win`).
+                            Part::Min | Part::Max | Part::Close if self.window_page => {
+                                let a = match pressed {
+                                    Part::Min => "min",
+                                    Part::Max => "max",
+                                    _ => "close",
+                                };
+                                self.post(json!({"t": "prefsPage", "m": {"t": "win", "a": a}}));
+                            }
                             Part::PeekRow(i) => {
                                 let i = *i;
                                 self.peek_click(i)
@@ -993,6 +1077,33 @@ impl Native {
             }
             Mouse::Wheel(d) | Mouse::HWheel(d) => {
                 let by = -(d as f32) / 120.0 * 100.0;
+                // A long menu (Settings' fonts) scrolls under the pointer.
+                let over_menu = matches!(self.part_at(x, y), Some(Part::Menu(_) | Part::MenuBox));
+                if let Some(menu) = self.menu.as_mut() {
+                    if over_menu {
+                        if matches!(m, Mouse::Wheel(_)) {
+                            menu.wheel(by);
+                            self.hover = None;
+                            self.dirty = true;
+                        }
+                        return out;
+                    }
+                }
+                if matches!(self.part_at(x, y), Some(Part::AddonsPage | Part::Addons(_) | Part::Edit(field::Which::Addons))) {
+                    if matches!(m, Mouse::Wheel(_)) {
+                        if let Some(a) = self.addons.as_mut() {
+                            a.wheel(by);
+                            self.dirty = true;
+                        }
+                    }
+                    return out;
+                }
+                if matches!(self.part_at(x, y), Some(Part::PrefPage | Part::Pref(_) | Part::PrefSlider | Part::Edit(field::Which::Pref(_)))) {
+                    if matches!(m, Mouse::Wheel(_)) {
+                        self.pref_wheel(by);
+                    }
+                    return out;
+                }
                 let over_card = self.space_card.is_some() && self.part_at(x, y).is_some_and(|p| matches!(p, Part::SpCard | Part::SpIcon(_) | Part::SpColour(_) | Part::SpLook(_) | Part::SpSwatch(_) | Part::SpDir | Part::SpGrain | Part::SpStrength(_) | Part::SpDlPick | Part::SpDlClear | Part::SpShares | Part::SpCancel | Part::SpDone | Part::Edit(field::Which::Space)));
                 let here = self.part_at(x, y);
                 if matches!(here, Some(Part::BmList | Part::BmRow(_))) {
