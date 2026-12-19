@@ -291,6 +291,14 @@ Pieces, in order. Each ends with tests and a side-by-side check against
 7. Remove `ui/` and the UI WebView, measure memory against 0.1.12,
    release.
 
+### Milestone 8 status
+
+Done in 0.2.0 (2026-12-19): every piece above. blumi draws its whole
+interface in Rust; `ui/`, the UI WebView and Settings' WebView are gone, and
+pop-up windows' title band is native too. Memory against 0.1.12 (debug
+builds, same profile, 30 s after start): 7 processes instead of 8, about
+45 MB less working set and 11 MB less private memory.
+
 Later: code signing (removes the SmartScreen warning), winget and Scoop
 packages, Linux backend.
 
