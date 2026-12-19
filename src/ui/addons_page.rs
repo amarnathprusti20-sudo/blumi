@@ -216,7 +216,7 @@ impl AddonsPage {
             p.text("Search extensions, like \u{201C}dark mode\u{201D} or \u{201C}password\u{201D}", &Style::ui(15.0), inner, l.soft);
         }
         p.edit(&self.search, inner, 15.0, l.ink, Rgba(l.accent.0, l.accent.1, l.accent.2, 0.3), l.card, focused && look_.caret);
-        p.hit(b, Part::Edit(Which::Addons));
+        p.hit_as(b, Part::Edit(Which::Addons), super::a11y::Access::new(super::a11y::Role::Edit, "Search extensions, like \u{201C}dark mode\u{201D} or \u{201C}password\u{201D}"));
         let go = R::new(b.right() + 8.0, y + (box_h - (14.0 * 1.45 + 14.0)) / 2.0, go_w, 14.0 * 1.45 + 14.0);
         self.button(p, go, "Search", true, false, json!({"do": "search"}), &l, hot);
         y += box_h + 22.0;
@@ -303,7 +303,7 @@ impl AddonsPage {
         let dpart = Part::Addons(json!({"do": "details", "url": a["url"]}));
         p.text("Details", &small, dr, if hot(&dpart) { l.ink } else { l.soft });
         p.fill(R::new(dr.x, dr.y + bh / 2.0 + 7.0, dw, 1.0), l.soft);
-        p.hit(dr, dpart);
+        p.hit_as(dr, dpart, super::a11y::Access::new(super::a11y::Role::Link, "Details"));
         let users = a["average_daily_users"].as_f64().filter(|n| *n > 0.0).map(|n| format!("{} users", count(n))).unwrap_or_default();
         let rating = if a["ratings"]["count"].as_f64().unwrap_or(0.0) > 0.0 { format!(" \u{b7} \u{2605} {:.1}", a["ratings"]["average"].as_f64().unwrap_or(0.0)) } else { String::new() };
         p.text(&format!("{users}{rating}"), &small, R::new(bx, y, (dr.x - 10.0 - bx).max(0.0), bh), l.soft);

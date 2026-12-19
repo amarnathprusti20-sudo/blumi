@@ -256,6 +256,10 @@ impl<'a> Frame<'a> {
         p.text(g, &Style::glyph(size), r, if dim { ink.alpha(0.5) } else { ink });
         if !dim {
             p.hit(r, part);
+        } else {
+            // Dimmed: still a button to UI Automation, as the page's
+            // `pointer-events: none` left it; the pointer goes through.
+            p.hit_as(r, part, Some(crate::ui::a11y::Access { dead: true, ..Default::default() }));
         }
     }
 

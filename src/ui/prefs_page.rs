@@ -1104,6 +1104,19 @@ impl PrefsPage {
         let k = ((x - t.x) / t.w).clamp(0.0, 1.0);
         self.slider = Some((120.0 + k * 320.0).round());
     }
+    /// The column's width, as the slider shows it.
+    pub fn width(&self) -> f32 {
+        self.slider.unwrap_or(super::num(self.pv("sidebar.width"), 232.0))
+    }
+
+    /// The slider moved by a key or UI Automation: set at once, as a range
+    /// input's onchange fires with each key.
+    pub fn set_width(&mut self, v: f32) {
+        let v = v.round().clamp(120.0, 440.0);
+        self.slider = None;
+        self.out.push(json!({"t": "set", "key": "sidebar.width", "value": v}));
+    }
+
     /// Let go: the width is set (onchange).
     pub fn slide_done(&mut self) {
         if let Some(w) = self.slider.take() {
@@ -1287,7 +1300,7 @@ impl PrefsPage {
         }
         for b in &row.below {
             let h = self.below_h(p, b, tw);
-            self.paint_below(p, b, R::new(x, y, tw, h), t, look);
+            self.paint_below(p, b, R::new(x, y, tw, h), t, look, &row.title);
             y += h;
         }
         if !row.ctl.is_empty() {
@@ -1299,18 +1312,18 @@ impl PrefsPage {
             let used = boxes.iter().map(|b| b.right()).fold(cx, f32::max) - cx;
             let shift = if boxes.iter().all(|b| (b.y - boxes[0].y).abs() < 20.0) { cwid - used } else { 0.0 };
             for (w, b) in row.ctl.iter().zip(boxes) {
-                self.widget(p, w, b.moved(shift, 0.0), t, look);
+                self.widget(p, w, b.moved(shift, 0.0), t, look, &row.title);
             }
         }
     }
 
-    fn paint_below(&self, p: &mut Painter<Part>, b: &Below, r: R, t: &Theme, look: &Look) {
+    fn paint_below(&self, p: &mut Painter<Part>, b: &Below, r: R, t: &Theme, look: &Look, title: &str) {
         match b {
-            Below::Input(id, holder) => self.input(p, *id, R::new(r.x, r.y + 8.0, r.w, IN_H), holder, t, look),
+            Below::Input(id, holder) => self.input(p, *id, R::new(r.x, r.y + 8.0, r.w, IN_H), if holder.is_empty() { title } else { holder }, t, look),
             Below::Adder(id, holder, act) => {
                 let pw = p.width("Add", &Style::ui(12.0)) + 20.0;
                 self.input(p, *id, R::new(r.x, r.y + 8.0, r.w - pw - 8.0, IN_H), holder, t, look);
-                self.widget(p, &W::Pill("Add".into(), act.clone(), false), R::new(r.right() - pw, r.y + 8.0 + (IN_H - PILL_H) / 2.0, pw, PILL_H), t, look);
+                self.widget(p, &W::Pill("Add".into(), act.clone(), false), R::new(r.right() - pw, r.y + 8.0 + (IN_H - PILL_H) / 2.0, pw, PILL_H), t, look, "");
             }
             Below::Area(id, note) => {
                 let a = R::new(r.x, r.y + 8.0, r.w, 140.0);
@@ -1323,13 +1336,13 @@ impl PrefsPage {
                     let inner = R::new(a.x + 8.0, a.y + 6.0, a.w - 16.0, a.h - 12.0);
                     p.edit_in(e, inner, 12.0, Some("Consolas"), t.ink, t.sel, t.ground, look.focus == Some(*id) && look.caret);
                 }
-                p.hit(a, Part::Edit(Which::Pref(*id)));
+                p.hit_as(a, Part::Edit(Which::Pref(*id)), super::a11y::Access::new(super::a11y::Role::Edit, title));
                 p.text(note, &DETAIL, R::new(r.x, a.bottom(), r.w, r.bottom() - a.bottom()), t.muted);
             }
             Below::Line(ws) => {
                 let (boxes, _) = self.flow(p, ws, r.x, r.y + 8.0, r.w, 8.0);
                 for (w, b) in ws.iter().zip(boxes) {
-                    self.widget(p, w, b, t, look);
+                    self.widget(p, w, b, t, look, "");
                 }
             }
             Below::Report(parts) => {
@@ -1365,10 +1378,11 @@ impl PrefsPage {
             }
             p.edit(e, inner, 13.0, t.ink, t.sel, t.ground, look.focus == Some(id) && look.caret);
         }
-        p.hit(b, Part::Edit(Which::Pref(id)));
+        p.hit_as(b, Part::Edit(Which::Pref(id)), super::a11y::Access::new(super::a11y::Role::Edit, holder));
     }
 
-    fn widget(&self, p: &mut Painter<Part>, w: &W, b: R, t: &Theme, look: &Look) {
+    fn widget(&self, p: &mut Painter<Part>, w: &W, b: R, t: &Theme, look: &Look, name: &str) {
+        use super::a11y::{Access, Role};
         let hot = |part: &Part| look.hover == Some(part);
         let down = |part: &Part| look.pressed == Some(part);
         match w {
@@ -1378,7 +1392,7 @@ impl PrefsPage {
                 let k = R::new(b.x + 2.0 + if *on { 14.0 } else { 0.0 }, b.y + 2.0, 16.0, 16.0);
                 p.shadow(k, 8.0, 1.0, 2.0, 0.25);
                 p.round(k, 8.0, if *on { t.ground } else { Rgba::hex(0xFFFFFF) });
-                p.hit(b, part);
+                p.hit_as(b, part, Access::toggle(*on, name));
             }
             W::Seg(choices) => {
                 p.round(b, 8.0, t.wash);
@@ -1394,7 +1408,7 @@ impl PrefsPage {
                         p.round(r, 6.0, t.hover);
                     }
                     p.text(label, &Style::ui(12.0).align(Align::Center), r, t.ink);
-                    p.hit(r, part);
+                    p.hit_as(r, part, Access::radio(*on, label.as_str()));
                     x += bw + 2.0;
                 }
             }
@@ -1404,7 +1418,7 @@ impl PrefsPage {
                 p.outline(b, 7.0, t.hairline, 1.0);
                 p.text(label, &Style::ui(13.0), R::new(b.x + 8.0, b.y, b.w - 30.0, b.h), t.ink);
                 p.text("\u{E70D}", &Style::glyph(9.0), R::new(b.right() - 22.0, b.y, 16.0, b.h), t.ink);
-                p.hit(b, part);
+                p.hit_as(b, part, Access::new(Role::Combo, name));
             }
             W::Pill(label, act, off) => {
                 let part = Part::Pref(act.clone());
@@ -1415,7 +1429,7 @@ impl PrefsPage {
                     p.hit(b, part);
                 }
             }
-            W::Input(id, _, holder) => self.input(p, *id, b, holder, t, look),
+            W::Input(id, _, holder) => self.input(p, *id, b, if holder.is_empty() { name } else { holder }, t, look),
             W::Check(on, label, act) => {
                 let bx = R::new(b.x, b.y + (b.h - 13.0) / 2.0, 13.0, 13.0);
                 if *on {
@@ -1428,7 +1442,7 @@ impl PrefsPage {
                 if !label.is_empty() {
                     p.text(label, &Style::ui(13.0), R::new(bx.right() + 5.0, b.y, b.w - 18.0, b.h), t.ink);
                 }
-                p.hit(b, Part::Pref(act.clone()));
+                p.hit_as(b, Part::Pref(act.clone()), Access::toggle(*on, if label.is_empty() { name } else { label.as_str() }));
             }
             W::Slider(v) => {
                 let track = R::new(b.x + 8.0, b.y + b.h / 2.0 - 2.0, b.w - 16.0, 4.0);

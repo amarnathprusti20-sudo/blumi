@@ -687,6 +687,49 @@ impl Native {
     pub fn key(&mut self, msg: u32, w: WPARAM, l: LPARAM) -> Option<windows::Win32::Foundation::LRESULT> {
         use windows::Win32::Foundation::LRESULT;
         self.caret_epoch = Instant::now();
+        // Tab and Shift+Tab: the next control; Enter and Space press the
+        // ring's; Esc takes the ring away.
+        if msg == WM_KEYDOWN && w.0 == VK_TAB && self.win_focus {
+            let shift = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) } < 0;
+            self.tab_step(shift);
+            return Some(LRESULT(0));
+        }
+        if let Some(k) = self.kb.clone().filter(|_| self.win_focus && self.focus.is_none()) {
+            if msg == WM_KEYDOWN && (w.0 == VK_RETURN || w.0 == 0x20) {
+                self.a11y_press(&k, true);
+                return Some(LRESULT(0));
+            }
+            // The width slider, as a range input takes its keys (a page is
+            // a tenth of the range).
+            if msg == WM_KEYDOWN && k == Part::PrefSlider {
+                if let Some(p) = self.prefs.as_mut() {
+                    let now = p.width();
+                    let to = match w.0 {
+                        0x25 | 0x28 => Some(now - 1.0),
+                        0x27 | 0x26 => Some(now + 1.0),
+                        0x22 => Some(now - 32.0),
+                        0x21 => Some(now + 32.0),
+                        0x24 => Some(120.0),
+                        0x23 => Some(440.0),
+                        _ => None,
+                    };
+                    if let Some(to) = to {
+                        p.set_width(to);
+                        self.prefs_flush();
+                        self.dirty = true;
+                        return Some(LRESULT(0));
+                    }
+                }
+            }
+            if msg == WM_KEYDOWN && w.0 == VK_ESCAPE {
+                self.kb = None;
+                self.dirty = true;
+                return Some(LRESULT(0));
+            }
+            if msg == WM_CHAR && matches!(w.0, 0x0D | 0x20 | 0x1B) {
+                return Some(LRESULT(0));
+            }
+        }
         let Some(which) = self.focus.filter(|_| self.win_focus) else {
             // Nothing to type in: Esc puts the spread away.
             if msg == WM_KEYDOWN && w.0 == VK_ESCAPE && on(&self.s["spread"]) {

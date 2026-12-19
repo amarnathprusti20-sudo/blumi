@@ -17,6 +17,7 @@ pub mod glance;
 pub mod images;
 pub mod cards;
 pub mod menu;
+pub mod a11y;
 pub mod addons_page;
 pub mod paint;
 pub mod prefs_page;
@@ -257,6 +258,18 @@ pub struct Native {
     caret_epoch: Instant,
     /// What the interface said, for blumi to act on (the page's posts).
     pub outbox: Vec<Value>,
+    /// The text drawn last and where, for UI Automation's names.
+    texts: Vec<(R, String)>,
+    /// The control Tab put the ring on.
+    kb: Option<Part>,
+    /// The ring moved: UI Automation hears of it after drawing.
+    a11y_moved: bool,
+    /// Tab scrolled a page: which way, from what, and where that is now.
+    tab_after: Option<(bool, Part, f32)>,
+    /// UI Automation's elements, till the next drawing.
+    a11y: a11y::Cache,
+    /// Physical pixels per CSS pixel, as last drawn.
+    scale: f32,
     /// The menu open (#menu), and askText's card.
     menu: Option<menu::Menu>,
     ask: Option<menu::AskCard>,
@@ -338,6 +351,12 @@ impl Native {
             slide_from: None,
             size: (0.0, 0.0),
             dirty: true,
+            texts: Vec::new(),
+            kb: None,
+            a11y_moved: false,
+            tab_after: None,
+            a11y: Default::default(),
+            scale: 1.0,
             hwnd,
             blank: None,
             field: None,
@@ -616,6 +635,8 @@ impl Native {
         self.size = (vw, vh);
         let view = self.view();
         let mut hits = Vec::new();
+        let mut texts = Vec::new();
+        let kb = self.kb.clone();
         let mut out = Out::default();
         let s = &self.s;
         let text = &self.text;
@@ -630,8 +651,19 @@ impl Native {
             let f = Frame { addons: self.addons.as_ref(), window_page: self.window_page, prefs, s, t: &theme, hover: hover.as_ref(), pressed: pressed.as_ref(), fx, images, view: &view, typing, menu: self.menu.as_ref(), notice: self.notice.as_ref(), veils: self.veils.as_ref(), spread: self.spread.as_ref(), glance: self.glance.card.as_ref(), peek: self.peek.shown.as_ref(), bm: self.bm.as_ref(), w: vw, h: vh };
             f.paint(&mut p, &mut out);
             hits = std::mem::take(&mut p.hits);
+            texts = p.texts.take();
+            a11y::ring(&mut p, &hits, kb.as_ref(), theme.dark);
         });
         self.hits = hits;
+        self.texts = texts;
+        self.scale = scale;
+        *self.a11y.borrow_mut() = None;
+        self.tab_scrolled();
+        // The ring's control gone: so is the ring.
+        if self.kb.as_ref().is_some_and(|k| !self.hits.iter().any(|h| h.key == *k)) {
+            self.kb = None;
+        }
+        self.a11y_after();
         // After a tab closed, what moved slides from where it was.
         if let Some(was) = self.slide_from.take() {
             for (k, r) in &out.layout {
@@ -694,7 +726,7 @@ impl Native {
     }
 
     fn part_at(&self, x: f32, y: f32) -> Option<Part> {
-        self.hits.iter().rev().find(|h| h.r.contains(x, y)).map(|h| h.key.clone())
+        self.hits.iter().rev().find(|h| h.r.contains(x, y) && !h.a.as_ref().is_some_and(|a| a.dead)).map(|h| h.key.clone())
     }
 
     /// The pointer at `p` (physical pixels) with `keys` (MK_*): what it
@@ -724,6 +756,8 @@ impl Native {
         // mouseover.
         if matches!(m, Mouse::Down(_) | Mouse::Double(_)) {
             self.hide_glance();
+            // The pointer pressing: no ring (:focus-visible).
+            self.kb = None;
         }
         if at != self.hover && !matches!(m, Mouse::Wheel(_) | Mouse::HWheel(_)) {
             self.glance_hover(at.as_ref());

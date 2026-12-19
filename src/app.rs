@@ -6337,6 +6337,27 @@ impl App {
     }
 
     /// Draw the Rust interface again if anything changed.
+    /// The interface drawn in `hwnd`: the main window's, or Settings'.
+    pub fn ui_of(&self, hwnd: isize) -> Option<&std::cell::RefCell<crate::ui::Native>> {
+        if hwnd == self.hwnd.0 as isize {
+            return self.native.as_ref();
+        }
+        let s = self.settings.as_ref().filter(|w| w.hwnd().0 as isize == hwnd)?;
+        let _ = s;
+        self.settings_ui.as_ref().map(|s| &s.ui)
+    }
+
+    /// After UI Automation acted in `hwnd`: what it said, acted on, drawn.
+    pub fn a11y_settle(&mut self, hwnd: isize) {
+        if hwnd == self.hwnd.0 as isize {
+            self.paint_native();
+            self.paint_native();
+        } else {
+            self.settings_paint();
+        }
+        self.settle();
+    }
+
     pub fn paint_native(&mut self) {
         let Some(n) = &self.native else { return };
         // What the interface said meanwhile, acted on first (the page's

@@ -76,6 +76,9 @@ impl R {
 pub struct Hit<K> {
     pub r: R,
     pub key: K,
+    /// What it is for UI Automation, when its drawing says (a switch's
+    /// state, a name its text doesn't give).
+    pub a: Option<super::a11y::Access>,
 }
 
 pub struct Painter<'a, K> {
@@ -91,6 +94,8 @@ pub struct Painter<'a, K> {
     pub dy: f32,
     /// Hits are kept only inside this box (a list scrolled under its edge).
     pub hit_clip: Option<R>,
+    /// The text drawn and where (moved), for UI Automation's names.
+    pub texts: RefCell<Vec<(R, String)>>,
 }
 
 fn key(c: Rgba) -> [u32; 4] {
@@ -102,7 +107,7 @@ impl<'a, K: Clone> Painter<'a, K> {
         if let Some(p) = &text.params[dark as usize] {
             unsafe { ctx.SetTextRenderingParams(p) };
         }
-        Painter { ctx, text, scale, brushes: RefCell::default(), hits: Vec::new(), dx: 0.0, dy: 0.0, hit_clip: None }
+        Painter { ctx, text, scale, brushes: RefCell::default(), hits: Vec::new(), dx: 0.0, dy: 0.0, hit_clip: None, texts: RefCell::default() }
     }
 
     fn brush(&self, c: Rgba) -> Option<ID2D1SolidColorBrush> {
@@ -127,12 +132,17 @@ impl<'a, K: Clone> Painter<'a, K> {
 
     /// Mark `r` as `key` for the pointer (drawn later wins).
     pub fn hit(&mut self, r: R, key: K) {
+        self.hit_as(r, key, None);
+    }
+
+    /// `hit`, saying what it is for UI Automation.
+    pub fn hit_as(&mut self, r: R, key: K, a: Option<super::a11y::Access>) {
         let mut r = r.moved(self.dx, self.dy);
         if let Some(c) = self.hit_clip {
             r = r.clip(&c);
         }
         if r.w > 0.0 && r.h > 0.0 {
-            self.hits.push(Hit { r, key });
+            self.hits.push(Hit { r, key, a });
         }
     }
 
@@ -213,6 +223,10 @@ impl<'a, K: Clone> Painter<'a, K> {
         }
         let scaled = Style { size: style.size * self.scale, opsz: if style.opsz > 0.0 { style.opsz } else { style.size }, ..*style };
         let Ok(layout) = self.text.layout(s, &scaled, r.w * self.scale, r.h * self.scale) else { return };
+        // Icons (Segoe Fluent Icons' private-use characters) name nothing.
+        if !s.chars().all(|ch| ('\u{E000}'..='\u{F8FF}').contains(&ch) || ch.is_whitespace()) {
+            self.texts.borrow_mut().push((r.moved(self.dx, self.dy), s.to_string()));
+        }
         if let Some(b) = self.brush(c) {
             let at = windows_numerics::Vector2 { X: (r.x + self.dx) * self.scale, Y: (r.y + self.dy) * self.scale };
             unsafe { self.ctx.DrawTextLayout(at, &layout, &b, D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT) };

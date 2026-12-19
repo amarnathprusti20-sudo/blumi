@@ -77,6 +77,42 @@ const SLEEP_TICK: u32 = 5_000;
 
 /// Run `f` with the app, unless it is already in use (then nothing happens
 /// and the event queue is drained later).
+/// The interface drawn in `hwnd` (the main window's or Settings'), for UI
+/// Automation; None while blumi is busy.
+pub fn with_ui<R>(hwnd: isize, f: impl FnOnce(&mut crate::ui::Native) -> R) -> Option<R> {
+    APP.with(|a| {
+        let a = a.try_borrow().ok()?;
+        let ui = a.as_ref()?.ui_of(hwnd)?;
+        let mut n = ui.try_borrow_mut().ok()?;
+        Some(f(&mut n))
+    })
+}
+
+/// UI Automation pressed a control: as a click, then what it said acted on.
+pub fn a11y_press(hwnd: isize, part: &crate::ui::Part) -> bool {
+    with_app(|app| {
+        let ok = app.ui_of(hwnd).is_some_and(|n| n.borrow_mut().a11y_press(part, false));
+        app.a11y_settle(hwnd);
+        ok
+    })
+    .unwrap_or(false)
+}
+
+/// What the interface said, acted on, and drawn.
+pub fn a11y_settle(hwnd: isize) {
+    with_app(|app| app.a11y_settle(hwnd));
+}
+
+/// UI Automation set a text box's value.
+pub fn a11y_type(hwnd: isize, w: crate::ui::field::Which, text: &str) {
+    with_app(|app| {
+        if let Some(n) = app.ui_of(hwnd) {
+            n.borrow_mut().a11y_type(w, text);
+        }
+        app.a11y_settle(hwnd);
+    });
+}
+
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     let r = APP.with(|a| {
         let mut a = a.try_borrow_mut().ok()?;
@@ -502,6 +538,10 @@ fn nc_to_ui(hwnd: HWND, m: Mouse, lparam: LPARAM) {
 extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
         match msg {
+            // UI Automation asking for blumi's controls (drawn by blumi).
+            WM_GETOBJECT if lparam.0 as i32 == windows::Win32::UI::Accessibility::UiaRootObjectId && with_ui(hwnd.0 as isize, |_| ()).is_some() => {
+                return crate::ui::a11y::answer(hwnd, wparam, lparam);
+            }
             WM_NCCALCSIZE if wparam.0 != 0 => {
                 let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
                 let top = params.rgrc[0].top;
@@ -960,6 +1000,9 @@ fn settings_mouse(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
 }
 
 pub extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if msg == WM_GETOBJECT && lparam.0 as i32 == windows::Win32::UI::Accessibility::UiaRootObjectId && with_ui(hwnd.0 as isize, |_| ()).is_some() {
+        return crate::ui::a11y::answer(hwnd, wparam, lparam);
+    }
     // Drawn by blumi: its title band moves the window, off the doors.
     if msg == WM_NCHITTEST {
         let r = own_frame(hwnd, msg, wparam, lparam).unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) });
