@@ -103,6 +103,8 @@ pub struct Frame<'a> {
     pub prefs: Option<&'a crate::ui::prefs_page::PrefsPage>,
     /// Drawing Settings' own window.
     pub window_page: bool,
+    /// A pop-up window's band (popup.html): what it shows.
+    pub band: Option<&'a Value>,
     /// Find Extensions, while a tab shows it.
     pub addons: Option<&'a crate::ui::addons_page::AddonsPage>,
     /// The window in CSS pixels.
@@ -162,6 +164,9 @@ impl<'a> Frame<'a> {
     }
 
     pub fn paint(&self, p: &mut Painter<Part>, out: &mut Out) {
+        if let Some(b) = self.band {
+            return self.popup_band(p, b);
+        }
         if self.window_page {
             return self.window_page(p, out);
         }
@@ -1185,6 +1190,45 @@ impl<'a> Frame<'a> {
             self.menu(p, m);
         }
         let _ = out;
+    }
+
+    /// A pop-up window's band (popup.css): its site, then blumi's doors.
+    /// `top` is the window's own resizing edge above it.
+    fn popup_band(&self, p: &mut Painter<Part>, b: &Value) {
+        let t = self.t;
+        p.fill(R::new(0.0, 0.0, self.w, 36.0), t.frame);
+        let top = num(&b["top"], 0.0);
+        let cy = top + (36.0 - top) / 2.0;
+        // .caps: padding-right 5, the doors 26 wide and 2 apart.
+        let mut x = self.w - 5.0 - 26.0;
+        let max = if on(&b["max"]) { super::glyph::RESTORE } else { super::glyph::MAX };
+        for (g, part) in [(super::glyph::CLOSE, Part::Close), (max, Part::Max), (super::glyph::MIN, Part::Min)] {
+            self.door(p, R::new(x, cy - 13.0, 26.0, 26.0), &g.to_string(), 10.0, part, false);
+            x -= 26.0 + 2.0;
+        }
+        let caps = x + 26.0 + 2.0;
+        // #site: padding-left 12, 8 before the doors; its spans 6 apart.
+        let site_w = (caps - 8.0 - 12.0).max(0.0);
+        let (h, y) = (20.0, cy - 10.0);
+        let mut sx = 12.0;
+        if let Some(secure) = b["secure"].as_bool() {
+            let g = if secure { "\u{E72E}" } else { "\u{E7BA}" };
+            let warn = if t.dark { Rgba::hex(0xFF6B5E) } else { Rgba::hex(0xC42B1C) };
+            let gw = p.width(g, &Style::glyph(11.0));
+            p.text(g, &Style::glyph(11.0), R::new(sx, y, gw, h), if secure { t.muted } else { warn });
+            sx += gw;
+        }
+        sx += 6.0;
+        let host = b["host"].as_str().unwrap_or("");
+        let hs = Style::ui(12.0).weight(600);
+        let hw = p.width(host, &hs).min(site_w * 0.6);
+        p.text(host, &hs, R::new(sx, y, hw + 1.0, h), t.ink);
+        sx += hw + 6.0;
+        let title = b["title"].as_str().unwrap_or("");
+        let end = 12.0 + site_w;
+        if !title.is_empty() && title != host && end > sx {
+            p.text(title, &Style::ui(12.0), R::new(sx, y, end - sx, h), t.muted);
+        }
     }
 
     /// Settings in the active tab: drawn where its page would be, and the

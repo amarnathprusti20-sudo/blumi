@@ -1,7 +1,8 @@
 //! Small windows for sized website pop-ups (a "Sign in with…" box, a
 //! checkout), after the original's "Open sized pop-ups in small windows":
 //! the page under a thin band showing its site, with blumi's own doors.
-//! The band is a small blumi page; the site's page is a windowed web view.
+//! The band is drawn by blumi (Direct2D on the window's own composition
+//! layer); the site's page is a windowed web view under it.
 
 use windows::{
     Win32::{
@@ -13,7 +14,23 @@ use windows::{
     core::{HSTRING, Result, w},
 };
 
-use crate::engine::{NewWindowRequest, View, ViewId};
+use crate::engine::{Compositor, Layer, NewWindowRequest, View, ViewId};
+
+/// The band drawn by blumi: its composition tree and its interface.
+pub struct Band {
+    comp: Compositor,
+    layer: Layer,
+    pub ui: std::cell::RefCell<crate::ui::Native>,
+}
+
+impl Band {
+    fn new(hwnd: HWND) -> Result<Self> {
+        let comp = Compositor::new(hwnd)?;
+        let layer = comp.layer()?;
+        let ui = crate::ui::Native::new_band(&comp, &layer, hwnd)?;
+        Ok(Band { comp, layer, ui: std::cell::RefCell::new(ui) })
+    }
+}
 
 /// The band's height, in CSS px (DIPs).
 const BAND: i32 = 36;
@@ -21,9 +38,8 @@ const BAND: i32 = 36;
 pub struct Popup {
     pub hwnd: HWND,
     pub page_id: ViewId,
-    pub band_id: ViewId,
     pub page: Option<View>,
-    pub band: Option<View>,
+    pub band: Option<Band>,
     /// Held until the page's view exists, then handed it.
     pub request: Option<NewWindowRequest>,
     pub url: String,
@@ -35,7 +51,7 @@ pub struct Popup {
 impl Popup {
     /// A window sized for a page of `size` (DIPs; 480 by 600 when the page
     /// gave none), centred on the screen the main window is on.
-    pub fn open(owner: HWND, size: Option<(u32, u32)>, page_id: ViewId, band_id: ViewId, request: Option<NewWindowRequest>, start: &str) -> Result<Self> {
+    pub fn open(owner: HWND, size: Option<(u32, u32)>, page_id: ViewId, request: Option<NewWindowRequest>, start: &str) -> Result<Self> {
         unsafe {
             let instance = GetModuleHandleW(None)?;
             let class = WNDCLASSW {
@@ -76,13 +92,18 @@ impl Popup {
             crate::window::set_dark(hwnd, &crate::prefs::Prefs::load().look);
             // Apply the frame change (WM_NCCALCSIZE drops the caption).
             let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
-            let _ = ShowWindow(hwnd, SW_SHOW);
+            let band = Band::new(hwnd).ok();
+            // Debug test runs never take the foreground.
+            if cfg!(debug_assertions) && std::env::var_os("BLUMI_QUIET").is_some() {
+                crate::window::show_quietly(hwnd);
+            } else {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
             Ok(Self {
                 hwnd,
                 page_id,
-                band_id,
                 page: None,
-                band: None,
+                band,
                 request,
                 url,
                 title: String::new(),
@@ -102,19 +123,18 @@ impl Popup {
         let s = unsafe { GetDpiForWindow(self.hwnd).max(96) } as i32;
         let top = if zoomed { 0 } else { crate::window::frame(self.hwnd).1 };
         let split = BAND * s / 96;
-        if let Some(b) = &self.band {
-            let _ = b.set_bounds(RECT { left: 0, top, right: r.right, bottom: split });
-        }
+        let _ = top;
         if let Some(p) = &self.page {
             let _ = p.set_bounds(RECT { left: 0, top: split, right: r.right, bottom: r.bottom });
         }
         self.push();
     }
 
-    /// Tell the band what to show.
+    /// Tell the band what to show, and draw it.
     pub fn push(&self) {
-        let Some(b) = &self.band else { return };
         let zoomed = unsafe { IsZoomed(self.hwnd).as_bool() };
+        let s = unsafe { GetDpiForWindow(self.hwnd).max(96) } as f32 / 96.0;
+        let top = if zoomed { 0 } else { crate::window::frame(self.hwnd).1 };
         // A page the opener writes itself (about:blank) is neither.
         let secure = if self.url.is_empty() || self.url.starts_with("about:") {
             serde_json::Value::Null
@@ -122,14 +142,59 @@ impl Popup {
             serde_json::Value::Bool(self.url.starts_with("https://"))
         };
         let msg = serde_json::json!({
-            "t": "page", "host": host_of(&self.url), "secure": secure,
-            "title": self.title, "max": zoomed,
+            "host": host_of(&self.url), "secure": secure,
+            "title": self.title, "max": zoomed, "top": top as f32 / s,
         });
-        let _ = b.post_json(&msg.to_string());
+        if let Some(b) = &self.band {
+            b.ui.borrow_mut().set_band(msg);
+        }
+        self.paint();
         unsafe {
             let caption = if self.title.is_empty() { host_of(&self.url) } else { self.title.clone() };
             let _ = SetWindowTextW(self.hwnd, &HSTRING::from(caption));
         }
+    }
+
+    /// The band drawn again if anything changed; what it said comes back
+    /// (its doors).
+    pub fn paint(&self) -> Vec<serde_json::Value> {
+        let Some(b) = &self.band else { return Vec::new() };
+        let mut ui = b.ui.borrow_mut();
+        let said = std::mem::take(&mut ui.outbox);
+        let mut r = RECT::default();
+        let s = unsafe {
+            let _ = GetClientRect(self.hwnd, &mut r);
+            GetDpiForWindow(self.hwnd).max(96)
+        } as f32
+            / 96.0;
+        if r.right <= 0 || r.bottom <= 0 || (!ui.dirty && !ui.animating()) {
+            return said;
+        }
+        let h = (BAND as f32 * s).round().min(r.bottom as f32);
+        b.layer.place(0.0, 0.0, r.right as f32, h, 0.0, 0.0);
+        let _ = ui.paint(&b.comp, (r.right, h as i32), s);
+        let moving = ui.animating();
+        drop(ui);
+        if moving {
+            unsafe {
+                SetTimer(Some(self.hwnd), crate::window::TIMER_FRAME, crate::window::FRAME_TICK, None);
+            }
+        }
+        said
+    }
+
+    /// Whether `(x, y)` (client pixels) is on the band but off its doors:
+    /// there it moves the window, as the band's `app-region: drag` did.
+    pub fn caption(&self, x: i32, y: i32) -> bool {
+        let mut r = RECT::default();
+        let s = unsafe {
+            let _ = GetClientRect(self.hwnd, &mut r);
+            GetDpiForWindow(self.hwnd).max(96)
+        } as f32
+            / 96.0;
+        let (x, y, w) = (x as f32 / s, y as f32 / s, r.right as f32 / s);
+        let doors = w - 5.0 - 3.0 * 26.0 - 2.0 * 2.0;
+        y < BAND as f32 && x < doors
     }
 
     pub fn focus(&self) {

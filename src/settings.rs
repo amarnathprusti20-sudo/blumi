@@ -1,5 +1,5 @@
-//! The Settings window: a small separate window (like Search's) with blumi's
-//! settings page in a windowed web view from the same environment.
+//! The Settings window: a small separate window with blumi's settings,
+//! drawn by blumi itself (see `crate::ui`).
 
 use windows::{
     Win32::{
@@ -13,11 +13,9 @@ use windows::{
     core::{Result, w},
 };
 
-use crate::engine::View;
 
 pub struct SettingsWindow {
     pub hwnd: HWND,
-    view: Option<View>,
 }
 
 impl SettingsWindow {
@@ -62,31 +60,7 @@ impl SettingsWindow {
             } else {
                 let _ = ShowWindow(hwnd, SW_SHOW);
             }
-            Ok(Self { hwnd, view: None })
-        }
-    }
-
-    pub fn attach(&mut self, view: View, url: &str) {
-        let _ = view.set_visible(true);
-        let _ = view.navigate(url);
-        let _ = view.focus();
-        self.view = Some(view);
-        self.fit();
-    }
-
-    pub fn fit(&self) {
-        if let Some(v) = &self.view {
-            let mut r = RECT::default();
-            let zoomed = unsafe { IsZoomed(self.hwnd).as_bool() };
-            unsafe {
-                let _ = GetClientRect(self.hwnd, &mut r);
-            }
-            // The top edge stays the window's, for resizing.
-            if !zoomed {
-                r.top = crate::window::frame(self.hwnd).1;
-            }
-            let _ = v.set_bounds(r);
-            let _ = v.post_json(&format!(r#"{{"t":"win","max":{zoomed}}}"#));
+            Ok(Self { hwnd })
         }
     }
 
@@ -113,12 +87,6 @@ impl SettingsWindow {
         self.hwnd
     }
 
-    pub fn post(&self, json: &str) {
-        if let Some(v) = &self.view {
-            let _ = v.post_json(json);
-        }
-    }
-
     pub fn show(&self) {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_RESTORE);
@@ -126,13 +94,7 @@ impl SettingsWindow {
         }
     }
 
-    pub fn focus(&self) {
-        if let Some(v) = &self.view {
-            let _ = v.focus();
-        }
-    }
-
-    pub fn close(mut self) {
+    pub fn close(self) {
         unsafe {
             // blumi's window comes forward first: left to Windows, the window
             // after Settings in the stack (often another app's) could.
@@ -142,7 +104,6 @@ impl SettingsWindow {
                 }
             }
         }
-        self.view = None;
         unsafe {
             let _ = DestroyWindow(self.hwnd);
         }

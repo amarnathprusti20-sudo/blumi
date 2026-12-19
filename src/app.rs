@@ -1,4 +1,4 @@
-//! The browser itself: tabs, the UI page, layout and what every command does.
+//! The browser itself: tabs, the interface, layout and what every command does.
 //! Behaviour follows Search (see LICENSE-Search); PLAN.md has the RAM rules:
 //! a tab gets a web view only when it is shown.
 
@@ -21,7 +21,7 @@ use crate::spaces::{self, Space};
 use crate::{
     address, clip,
     curtain::{self, Curtain, Veil},
-    engine::{Compositor, Engine, Host, Layer, NewWindowRequest, Profile, Sink, View, ViewEvent, ViewId, ViewKind},
+    engine::{Compositor, Engine, Host, Layer, NewWindowRequest, Profile, Sink, View, ViewEvent, ViewId},
     events::{self, AppEvent},
     history::{self, History},
     prefs::Prefs,
@@ -29,7 +29,7 @@ use crate::{
     popup::Popup,
     settings::SettingsWindow,
     shortcuts::Command,
-    store, switcher, ui_files,
+    store, switcher,
 };
 
 /// Settings' own window drawn by blumi (the Rust interface): its
@@ -41,9 +41,7 @@ pub struct SettingsUi {
 }
 
 pub const UI_ID: ViewId = 0;
-pub const SETTINGS_ID: ViewId = 1;
 const FIRST_TAB: ViewId = 100;
-const UI_HOST: &str = "blumi.example";
 const ICON_HOST: &str = "blumi-icons.example";
 const MOST_CLOSED: usize = 25;
 /// Reading mode's extraction script and sheet, from Search (MIT, see
@@ -56,8 +54,6 @@ const FLOAT_WATCH: &str = include_str!("page/float/float-watch.js");
 const FORMS: &str = include_str!("page/forms.js");
 /// The "Add to blumi" button on extension store pages.
 const STORE: &str = include_str!("page/store.js");
-/// blumi://extensions: one search for Firefox Add-ons and the Chrome Web Store.
-const ADDONS: &str = include_str!("../ui/addons.html");
 const FLOAT_REAL: &str = include_str!("page/float/float-real.js");
 const FLOAT_ON: &str = include_str!("page/float/float-on.js");
 const FLOAT_OFF: &str = include_str!("page/float/float-off.js");
@@ -129,7 +125,7 @@ impl Rect {
     }
 }
 
-/// Where the UI page says things are (physical pixels), for hit-testing.
+/// Where the interface says things are (physical pixels), for hit-testing.
 #[derive(Default)]
 pub struct Regions {
     pub drag: Vec<Rect>,
@@ -432,9 +428,7 @@ pub struct App {
     page_layer: Layer,
     ui_layer: Layer,
     sink: Rc<dyn Sink>,
-    pub ui: Option<View>,
-    ui_ready: bool,
-    /// blumi's interface drawn in Rust (Milestone 8), in place of the UI page.
+    /// blumi's interface, drawn in Rust.
     pub native: Option<std::cell::RefCell<crate::ui::Native>>,
     tabs: Vec<Tab>,
     active: ViewId,
@@ -463,8 +457,6 @@ pub struct App {
     ui_dirty: bool,
     settings: Option<SettingsWindow>,
     settings_ui: Option<SettingsUi>,
-    /// The tab showing blumi://settings, once its page has said it's ready.
-    settings_tab: Option<ViewId>,
     popups: Vec<Popup>,
     pub last_middle: Option<Instant>,
     /// When a page last got a left or middle press (pop-unders come with one).
@@ -479,7 +471,6 @@ pub struct App {
     /// Back or Forward held: which way, and where its menu goes (CSS px).
     rewind: Option<(bool, f64, f64)>,
     pub focus: Target,
-    ui_dir: std::path::PathBuf,
     /// What is hidden on each site (hidden.json).
     curtain: Curtain,
     /// The tab being pointed at with Ctrl+Shift+H.
@@ -585,7 +576,6 @@ impl App {
         let comp = Compositor::new(hwnd)?;
         let page_layer = comp.layer()?;
         let ui_layer = comp.layer()?;
-        let ui_dir = ui_files::install();
         let _ = std::fs::create_dir_all(store::file("Favicons"));
 
         let mut app = App {
@@ -595,8 +585,6 @@ impl App {
             page_layer,
             ui_layer,
             sink: events::sink(),
-            ui: None,
-            ui_ready: false,
             native: None,
             tabs: Vec::new(),
             active: 0,
@@ -623,7 +611,6 @@ impl App {
             ui_dirty: true,
             settings: None,
             settings_ui: None,
-            settings_tab: None,
             popups: Vec::new(),
             last_middle: None,
             last_press: None,
@@ -631,7 +618,6 @@ impl App {
             filters: Default::default(),
             rewind: None,
             focus: Target::Ui,
-            ui_dir,
             curtain: Curtain::load(),
             picking: None,
             reviewing: false,
@@ -669,30 +655,9 @@ impl App {
         };
         app.restore();
         app.refresh_feeds();
-        dlog!("app: {} tabs, ui dir {:?}", app.tabs.len(), app.ui_dir);
+        dlog!("app: {} tabs", app.tabs.len());
 
-        // Milestone 8 in progress: debug builds draw the interface in Rust
-        // with BLUMI_NATIVE, in place of the UI page.
-        if cfg!(debug_assertions) && std::env::var_os("BLUMI_NATIVE").is_some() {
-            app.native = Some(std::cell::RefCell::new(crate::ui::Native::new(&app.comp, &app.ui_layer, hwnd)?));
-            app.ui_ready = true;
-        }
-        let visual = app.comp.child(&app.ui_layer)?;
-        if app.native.is_none() {
-        app.engine.create_view(
-            hwnd,
-            UI_ID,
-            ViewKind::Ui,
-            Host::Visual(visual, app.ui_layer.visual.clone()),
-            app.sink.clone(),
-            |r| {
-                dlog!("ui view callback: ok={}", r.is_ok());
-                events::post(AppEvent::Ready(UI_ID, r))
-            },
-        )?;
-        dlog!("ui view requested");
-        }
-        let _ = visual;
+        app.native = Some(std::cell::RefCell::new(crate::ui::Native::new(&app.comp, &app.ui_layer, hwnd)?));
 
         let active = app.active;
         if !app.tab(active).map(|t| t.url.is_empty()).unwrap_or(true) {
@@ -2010,18 +1975,16 @@ impl App {
         }
         let url = format!("chrome-extension://{}/{}", e.id, page);
         let private = None;
-        let (page_id, band_id) = (self.new_id(), self.new_id());
-        let Ok(mut p) = Popup::open(self.hwnd, Some((380, 560)), page_id, band_id, None, &url) else { return };
+        let page_id = self.new_id();
+        let Ok(mut p) = Popup::open(self.hwnd, Some((380, 560)), page_id, None, &url) else { return };
         p.private = private;
         let parent = p.hwnd;
+        p.push();
         self.popups.push(p);
         let space = self.space_profile().filter(|_| self.prefs.extensions_everywhere);
-        for (id, kind) in [(band_id, ViewKind::Ui), (page_id, ViewKind::Page)] {
-            let profile = if kind == ViewKind::Page { space.clone() } else { None };
-            let _ = self.engine.create_view_in(profile.as_ref(), parent, id, kind, Host::Window, self.sink.clone(), move |r| {
-                events::post(AppEvent::Ready(id, r))
-            });
-        }
+        let _ = self.engine.create_view_in(space.as_ref(), parent, page_id, Host::Window, self.sink.clone(), move |r| {
+            events::post(AppEvent::Ready(page_id, r))
+        });
     }
 
     /// Settings › Extensions asked to add one: a store link (fetched on a
@@ -3063,13 +3026,12 @@ impl App {
     /// Make the web view for a tab if it has none. It is made hidden; what
     /// it should show waits in `pending`.
     fn ensure_view(&mut self, id: ViewId) {
-        let native = self.native.is_some();
         let Some(t) = self.tab_mut(id) else { return };
         if t.view.is_some() || t.creating {
             return;
         }
         // Settings and Find Extensions drawn by blumi itself have no page under them.
-        if native && (crate::engine::is_settings_page(&t.url) || crate::ui::addons_page::is_addons_page(&t.url)) {
+        if crate::engine::is_settings_page(&t.url) || crate::ui::addons_page::is_addons_page(&t.url) {
             t.pending = Pending::None;
             t.loading = false;
             if t.title.is_empty() {
@@ -3085,7 +3047,6 @@ impl App {
                 profile.as_ref(),
                 self.hwnd,
                 id,
-                ViewKind::Page,
                 Host::Visual(visual, self.page_layer.visual.clone()),
                 self.sink.clone(),
                 move |r| events::post(AppEvent::Ready(id, r)),
@@ -3386,7 +3347,7 @@ impl App {
 
     /// A page blumi draws itself (Settings, Find Extensions), with no view.
     fn drawn_page(&self, url: &str) -> bool {
-        self.native.is_some() && (crate::engine::is_settings_page(url) || crate::ui::addons_page::is_addons_page(url))
+        crate::engine::is_settings_page(url) || crate::ui::addons_page::is_addons_page(url)
     }
 
     /// `navigate`; `step` is false for Back and Forward, which keep the
@@ -3637,18 +3598,10 @@ impl App {
 
     fn open_field(&mut self, mode: &str) {
         self.field_open = mode == "page" || mode == "tabs";
-        if self.native.is_some() {
-            // The interface drawn in Rust takes the keyboard in the window itself.
-            self.native_take_keys();
-            self.focus = Target::Ui;
-            self.post_ui(json!({"t": "field", "mode": mode, "tab": self.active}));
-            return;
-        }
-        if let Some(ui) = &self.ui {
-            let _ = ui.focus();
-            self.focus = Target::Ui;
-            let _ = ui.post_json(&json!({"t": "field", "mode": mode}).to_string());
-        }
+        // The interface takes the keyboard in the window itself.
+        self.native_take_keys();
+        self.focus = Target::Ui;
+        self.post_ui(json!({"t": "field", "mode": mode, "tab": self.active}));
     }
 
     fn focus_page(&mut self) {
@@ -3726,12 +3679,7 @@ impl App {
             return;
         }
         match t {
-            Target::Ui => {
-                if let Some(ui) = &self.ui {
-                    let _ = ui.focus();
-                }
-                self.native_take_keys();
-            }
+            Target::Ui => self.native_take_keys(),
             Target::Page(id) => {
                 if let Some(v) = self.tab(id).and_then(|t| t.view.as_ref()) {
                     let _ = v.focus();
@@ -3746,9 +3694,6 @@ impl App {
         let t = self.focus;
         self.focus = Target::Ui;
         if t == Target::Ui {
-            if let Some(ui) = &self.ui {
-                let _ = ui.focus();
-            }
             self.native_take_keys();
         } else {
             self.focus_target(t);
@@ -3779,7 +3724,7 @@ impl App {
 
     pub fn view_of(&self, t: Target) -> Option<&View> {
         match t {
-            Target::Ui => self.ui.as_ref(),
+            Target::Ui => None,
             Target::Page(id) => self.tab(id).and_then(|t| t.view.as_ref()),
         }
     }
@@ -3868,9 +3813,6 @@ impl App {
             }
         }
         self.place_pages();
-        if let Some(ui) = &self.ui {
-            let _ = ui.set_bounds(RECT { left: 0, top: 0, right: w, bottom: h });
-        }
         self.comp.commit();
         self.ui_dirty = true;
     }
@@ -3914,9 +3856,6 @@ impl App {
             if let Some(v) = &t.view {
                 v.notify_parent_moved();
             }
-        }
-        if let Some(ui) = &self.ui {
-            ui.notify_parent_moved();
         }
     }
 
@@ -3985,9 +3924,6 @@ impl App {
             }
             AppEvent::Relayout => {
                 self.layout();
-                if let Some(s) = &self.settings {
-                    s.fit();
-                }
                 for p in &self.popups {
                     p.fit();
                 }
@@ -4026,25 +3962,10 @@ impl App {
                 return;
             }
         };
+        // Pages' prefers-color-scheme follows the look (Settings › Look).
+        let _ = view.set_color_scheme(&self.prefs.look);
         match id {
-            UI_ID => {
-                let _ = view.map_folder(UI_HOST, &self.ui_dir);
-                let _ = view.map_folder(ICON_HOST, &store::file("Favicons"));
-                let _ = view.set_color_scheme(&self.prefs.look);
-                let (w, h) = self.size;
-                let _ = view.set_bounds(RECT { left: 0, top: 0, right: w, bottom: h });
-                let _ = view.set_visible(true);
-                let _ = view.navigate(&format!("https://{UI_HOST}/index.html"));
-                self.ui = Some(view);
-                self.comp.commit();
-            }
             id if self.popup_of(id).is_some() => self.popup_ready(id, view),
-            SETTINGS_ID => {
-                if let Some(s) = &mut self.settings {
-                    let _ = view.map_folder(UI_HOST, &self.ui_dir);
-                    s.attach(view, &format!("https://{UI_HOST}/settings.html"));
-                }
-            }
             _ => {
                 let card = self.card;
                 let active = self.active;
@@ -4098,20 +4019,6 @@ impl App {
             .tab(id)
             .map(|t| t.url.clone())
             .or_else(|| self.popups.iter().find(|p| p.page_id == id).map(|p| p.url.clone()));
-        // blumi's own Settings page in a tab (WebView2 said where it's from).
-        if let ViewEvent::SettingsMessage(json) = &e {
-            if self.tab(id).is_some() {
-                if let Ok(v) = serde_json::from_str::<Value>(json) {
-                    if v["t"] == "ready" {
-                        self.settings_tab = Some(id);
-                    }
-                    if self.settings_tab == Some(id) {
-                        self.settings_message(&v);
-                    }
-                }
-            }
-            return;
-        }
         if let Some(url) = &page_url {
             match &e {
                 ViewEvent::Message(json) => {
@@ -4144,9 +4051,6 @@ impl App {
                     return;
                 }
                 ViewEvent::DocStart => {
-                    if self.settings_tab == Some(id) {
-                        self.settings_tab = None;
-                    }
                     if let (Some(js), Some(v)) = (crate::shield::custom_cosmetics(url), self.page_view(id)) {
                         let _ = v.eval(&js, |_| {});
                     }
@@ -4325,7 +4229,7 @@ impl App {
                     self.close(id);
                 }
             }
-            ViewEvent::Message(_) | ViewEvent::SettingsMessage(_) | ViewEvent::Cursor(_) | ViewEvent::Internal(_) | ViewEvent::DocStart => {}
+            ViewEvent::Message(_) | ViewEvent::Cursor(_) | ViewEvent::Internal(_) | ViewEvent::DocStart => {}
         }
         self.ui_dirty = true;
         self.session_dirty = true;
@@ -4437,12 +4341,7 @@ impl App {
     /// A blumi:// page: blumi://memory, or a page saying there is none.
     fn answer_internal(&mut self, req: crate::engine::InternalRequest) {
         let path = req.uri.trim_start_matches("blumi://").trim_end_matches('/').to_ascii_lowercase();
-        if crate::engine::is_settings_page(&req.uri) {
-            let html = self.settings_page();
-            self.engine.answer(req, move |_| html);
-        } else if path == "extensions" || path.starts_with("extensions?") {
-            self.engine.answer(req, move |_| ADDONS.to_string());
-        } else if path == "memory" {
+        if path == "memory" {
             let counts = crate::memory::TabCounts {
                 total: self.tabs.iter().filter(|t| !t.url.is_empty()).count(),
                 awake: self.tabs.iter().filter(|t| t.view.is_some()).count(),
@@ -4454,17 +4353,6 @@ impl App {
             let uri = req.uri.clone();
             self.engine.answer(req, move |_| crate::memory::not_found(&uri));
         }
-    }
-
-    /// blumi://settings: the Settings window's page, its style and script
-    /// inside it, without the window's title band.
-    fn settings_page(&self) -> String {
-        let read = |name: &str| std::fs::read_to_string(self.ui_dir.join(name)).unwrap_or_default();
-        read("settings.html")
-            .replacen("<html lang=\"en\">", "<html lang=\"en\" class=\"tab\">", 1)
-            .replacen("<title>blumi Settings</title>", "<title>Settings</title>", 1)
-            .replacen("<link rel=\"stylesheet\" href=\"settings.css\">", &format!("<style>{}</style>", read("settings.css")), 1)
-            .replacen("<script src=\"settings.js\"></script>", &format!("<script>{}</script>", read("settings.js")), 1)
     }
 
     fn on_favicon(&mut self, id: ViewId, uri: &str, png: Option<Vec<u8>>, page: &str) {
@@ -4704,48 +4592,38 @@ impl App {
 
     // ---- pop-up windows -------------------------------------------------
 
-    /// The pop-up that owns view `id` (its page or its band).
+    /// The pop-up that owns view `id` (its page).
     fn popup_of(&self, id: ViewId) -> Option<usize> {
-        self.popups.iter().position(|p| p.page_id == id || p.band_id == id)
+        self.popups.iter().position(|p| p.page_id == id)
     }
 
     fn open_popup(&mut self, req: NewWindowRequest, private: Option<u32>) {
-        let (page_id, band_id) = (self.new_id(), self.new_id());
+        let page_id = self.new_id();
         let size = req.size;
-        let Ok(mut p) = Popup::open(self.hwnd, size, page_id, band_id, Some(req), "") else { return };
+        let Ok(mut p) = Popup::open(self.hwnd, size, page_id, Some(req), "") else { return };
         p.private = private;
         let parent = p.hwnd;
+        p.push();
         self.popups.push(p);
-        let space = self.space_profile();
-        for (id, kind) in [(band_id, ViewKind::Ui), (page_id, ViewKind::Page)] {
-            let profile = if kind == ViewKind::Page { private_profile(private).or_else(|| space.clone()) } else { None };
-            let _ = self.engine.create_view_in(profile.as_ref(), parent, id, kind, Host::Window, self.sink.clone(), move |r| {
-                events::post(AppEvent::Ready(id, r))
-            });
-        }
+        let profile = private_profile(private).or_else(|| self.space_profile());
+        let _ = self.engine.create_view_in(profile.as_ref(), parent, page_id, Host::Window, self.sink.clone(), move |r| {
+            events::post(AppEvent::Ready(page_id, r))
+        });
     }
 
     fn popup_ready(&mut self, id: ViewId, view: View) {
         let Some(i) = self.popup_of(id) else { return };
-        let ui_dir = self.ui_dir.clone();
         let page_script = self.page_script();
         let p = &mut self.popups[i];
-        if id == p.band_id {
-            let _ = view.map_folder(UI_HOST, &ui_dir);
-            let _ = view.set_visible(true);
-            let _ = view.navigate(&format!("https://{UI_HOST}/popup.html"));
-            p.band = Some(view);
-        } else {
-            view.set_page_script(&page_script);
-            if let Some(req) = p.request.take() {
-                let _ = req.fulfill(&view);
-            } else if !p.url.is_empty() {
-                let _ = view.navigate(&p.url);
-            }
-            let _ = view.set_visible(true);
-            let _ = view.focus();
-            p.page = Some(view);
+        view.set_page_script(&page_script);
+        if let Some(req) = p.request.take() {
+            let _ = req.fulfill(&view);
+        } else if !p.url.is_empty() {
+            let _ = view.navigate(&p.url);
         }
+        let _ = view.set_visible(true);
+        let _ = view.focus();
+        p.page = Some(view);
         p.fit();
     }
 
@@ -4815,10 +4693,46 @@ impl App {
         }
     }
 
-    pub fn fit_popup(&self, hwnd: HWND) {
+    pub fn fit_popup(&mut self, hwnd: HWND) {
         if let Some(p) = self.popups.iter().find(|p| p.hwnd == hwnd) {
             p.fit();
         }
+        self.popup_paint(hwnd);
+    }
+
+    /// A pop-up's band drawn again, and what it said (its doors) done.
+    pub fn popup_paint(&mut self, hwnd: HWND) {
+        let Some(p) = self.popups.iter().find(|p| p.hwnd == hwnd) else { return };
+        for v in p.paint() {
+            if v["t"] == "win" {
+                p.door(v["a"].as_str().unwrap_or(""));
+            }
+        }
+    }
+
+    fn popup_band(&self, hwnd: HWND) -> Option<&std::cell::RefCell<crate::ui::Native>> {
+        self.popups.iter().find(|p| p.hwnd == hwnd)?.band.as_ref().map(|b| &b.ui)
+    }
+
+    /// The pointer on a pop-up's band.
+    pub fn popup_mouse(&mut self, hwnd: HWND, m: crate::engine::Mouse, p: POINT, keys: u32) {
+        let Some(ui) = self.popup_band(hwnd) else { return };
+        let scale = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0;
+        let out = ui.borrow_mut().mouse(m, p, scale, keys);
+        ui.borrow_mut().outbox.extend(out);
+        self.popup_paint(hwnd);
+    }
+
+    /// The band's next frame (its doors fading).
+    pub fn popup_frame(&mut self, hwnd: HWND) {
+        if let Some(ui) = self.popup_band(hwnd) {
+            ui.borrow_mut().dirty = true;
+        }
+        self.popup_paint(hwnd);
+    }
+
+    pub fn popup_caption(&self, hwnd: HWND, x: i32, y: i32) -> bool {
+        self.popups.iter().find(|p| p.hwnd == hwnd).is_some_and(|p| p.band.is_some() && p.caption(x, y))
     }
 
 
@@ -5347,19 +5261,7 @@ impl App {
             s.show();
             return;
         }
-        if self.native.is_some() {
-            return self.open_settings_ui();
-        }
-        match SettingsWindow::open(self.hwnd) {
-            Ok(win) => {
-                let parent = win.hwnd;
-                self.settings = Some(win);
-                let _ = self.engine.create_view(parent, SETTINGS_ID, ViewKind::Ui, Host::Window, self.sink.clone(), |r| {
-                    events::post(AppEvent::Ready(SETTINGS_ID, r))
-                });
-            }
-            Err(_) => {}
-        }
+        self.open_settings_ui();
     }
 
     /// Settings' own window, drawn by blumi.
@@ -5510,7 +5412,7 @@ impl App {
 
     /// Whether Settings is open somewhere: its window, or a tab.
     fn settings_open(&self) -> bool {
-        self.settings.is_some() || self.settings_tab.is_some() || self.native_settings_tab().is_some()
+        self.settings.is_some() || self.native_settings_tab().is_some()
     }
 
     /// The tab showing Settings drawn by blumi (the Rust interface).
@@ -5527,9 +5429,6 @@ impl App {
     /// A message for Settings, wherever it's open. A tab gets it only while
     /// its page is still blumi://settings, as WebView2 itself reports.
     fn settings_post(&self, json: &str) {
-        if let Some(s) = &self.settings {
-            s.post(json);
-        }
         if let (Some(ui), Ok(m)) = (&self.settings_ui, serde_json::from_str::<Value>(json)) {
             let mut n = ui.ui.borrow_mut();
             n.receive(&json!({"t": "settings", "m": m}));
@@ -5542,17 +5441,12 @@ impl App {
                 n.dirty = true;
             }
         }
-        if let Some(view) = self.settings_tab.and_then(|id| self.tab(id)).and_then(|t| t.view.as_ref()) {
-            if crate::engine::is_settings_page(&view.source()) {
-                let _ = view.post_json(json);
-            }
-        }
     }
 
     /// Settings › Opening › Settings opens changed: Settings moves there now.
     fn settings_moved(&mut self) {
         if self.prefs.settings_window {
-            if let Some(id) = self.settings_tab.take().or_else(|| self.native_settings_tab()) {
+            if let Some(id) = self.native_settings_tab() {
                 self.open_settings();
                 self.close(id);
             }
@@ -5565,7 +5459,6 @@ impl App {
 
     pub fn fit_settings(&self) {
         if let Some(s) = &self.settings {
-            s.fit();
             // Drawn by blumi: told whether it's maximised, drawn at its size.
             if let Some(ui) = &self.settings_ui {
                 let max = unsafe { windows::Win32::UI::WindowsAndMessaging::IsZoomed(s.hwnd()).as_bool() };
@@ -5578,13 +5471,9 @@ impl App {
 
     pub fn focus_settings(&self) {
         if let Some(s) = &self.settings {
-            if self.settings_ui.is_some() {
-                // Drawn by blumi: the window itself takes the keyboard.
-                unsafe {
-                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(s.hwnd()));
-                }
-            } else {
-                s.focus();
+            // Drawn by blumi: the window itself takes the keyboard.
+            unsafe {
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(s.hwnd()));
             }
         }
     }
@@ -5709,8 +5598,10 @@ impl App {
                         self.shield_changed();
                     }
                     if key == "look" {
-                        if let Some(ui) = &self.ui {
-                            let _ = ui.set_color_scheme(&self.prefs.look);
+                        // Pages' prefers-color-scheme follows the look, as
+                        // it did when the interface was a page.
+                        for v in self.tabs.iter().filter_map(|t| t.view.as_ref()) {
+                            let _ = v.set_color_scheme(&self.prefs.look);
                         }
                         crate::window::set_dark(self.hwnd, &self.prefs.look);
                         if let Some(s) = &self.settings {
@@ -5735,17 +5626,6 @@ impl App {
         }
         let id = v["id"].as_u64().unwrap_or(self.active);
         let text = v["text"].as_str().unwrap_or("");
-        if let Some(i) = self.popups.iter().position(|p| p.band_id == from) {
-            match t {
-                "ready" => self.popups[i].push(),
-                "win" => self.popups[i].door(v["a"].as_str().unwrap_or("")),
-                _ => {}
-            }
-            return;
-        }
-        if from == SETTINGS_ID {
-            return self.settings_message(&v);
-        }
         // Everything below is the main UI's. A page whose tab or pop-up has
         // just closed still has messages in the queue: they are not its.
         if from != UI_ID {
@@ -5768,7 +5648,6 @@ impl App {
                 dlog!("js: {}", v["text"].as_str().unwrap_or(""));
             }
             "ready" => {
-                self.ui_ready = true;
                 self.ui_dirty = true; // a reloaded UI starts empty: give it the state again
                 self.set_window_title();
                 if self.active_tab().map(|t| t.blank()).unwrap_or(false) {
@@ -6331,8 +6210,6 @@ impl App {
         }
         if let Some(n) = &self.native {
             n.borrow_mut().receive(&v);
-        } else if let Some(ui) = &self.ui {
-            let _ = ui.post_json(&v.to_string());
         }
     }
 
@@ -6341,6 +6218,9 @@ impl App {
     pub fn ui_of(&self, hwnd: isize) -> Option<&std::cell::RefCell<crate::ui::Native>> {
         if hwnd == self.hwnd.0 as isize {
             return self.native.as_ref();
+        }
+        if let Some(b) = self.popup_band(HWND(hwnd as *mut _)) {
+            return Some(b);
         }
         let s = self.settings.as_ref().filter(|w| w.hwnd().0 as isize == hwnd)?;
         let _ = s;
@@ -6352,6 +6232,8 @@ impl App {
         if hwnd == self.hwnd.0 as isize {
             self.paint_native();
             self.paint_native();
+        } else if self.popup_band(HWND(hwnd as *mut _)).is_some() {
+            self.popup_paint(HWND(hwnd as *mut _));
         } else {
             self.settings_paint();
         }
@@ -6404,9 +6286,6 @@ impl App {
 
     /// The pointer on the Rust interface: it acts as the UI page's messages did.
     pub fn native_mouse(&mut self, m: crate::engine::Mouse, p: POINT, keys: u32) {
-        if self.native.is_none() {
-            return;
-        }
         // A press in the interface takes the keyboard, as a click in its
         // WebView did; a tab it activates gives it to the page after.
         if matches!(m, crate::engine::Mouse::Down(_) | crate::engine::Mouse::Double(_)) && self.focus != Target::Ui {
@@ -6432,7 +6311,7 @@ impl App {
         }
         if v["t"] == "set" {
             // A setting changed, as the Settings page would change it.
-            self.on_message(SETTINGS_ID, v);
+            self.settings_message(v);
             self.settle();
             return;
         }
@@ -6531,9 +6410,6 @@ impl App {
     }
 
     fn push_state(&self) {
-        if !self.ui_ready {
-            return;
-        }
         let exts = self.ext_state();
         let tabs: Vec<Value> = self
             .tabs
@@ -6683,7 +6559,6 @@ impl App {
             t.view = None;
             t.pending = Pending::None;
         }
-        self.ui = None;
     }
 }
 

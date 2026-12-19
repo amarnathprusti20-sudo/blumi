@@ -916,11 +916,38 @@ fn own_frame(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRE
 }
 
 pub extern "system" fn popup_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if msg == WM_GETOBJECT && lparam.0 as i32 == windows::Win32::UI::Accessibility::UiaRootObjectId && with_ui(hwnd.0 as isize, |_| ()).is_some() {
+        return crate::ui::a11y::answer(hwnd, wparam, lparam);
+    }
+    // The band moves the window, off its doors (its `app-region: drag`).
+    if msg == WM_NCHITTEST {
+        let r = own_frame(hwnd, msg, wparam, lparam).unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) });
+        if r.0 as u32 == HTCLIENT {
+            let mut p = POINT { x: lo(lparam.0), y: hi(lparam.0) };
+            unsafe {
+                let _ = ScreenToClient(hwnd, &mut p);
+            }
+            if with_app(|app| app.popup_caption(hwnd, p.x, p.y)) == Some(true) {
+                return LRESULT(HTCAPTION as isize);
+            }
+        }
+        return r;
+    }
     if let Some(r) = own_frame(hwnd, msg, wparam, lparam) {
         return r;
     }
     unsafe {
         match msg {
+            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK
+            | WM_MBUTTONDBLCLK | WM_MOUSELEAVE => {
+                popup_mouse(hwnd, msg, wparam, lparam);
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == TIMER_FRAME => {
+                let _ = KillTimer(Some(hwnd), wparam.0);
+                with_app(|app| app.popup_frame(hwnd));
+                LRESULT(0)
+            }
             WM_SIZE => {
                 if with_app(|app| app.fit_popup(hwnd)).is_none() {
                     events::post(AppEvent::Relayout);
@@ -947,6 +974,50 @@ pub extern "system" fn popup_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 thread_local! {
     /// The pointer is being followed out of Settings' window (WM_MOUSELEAVE).
     static SETTINGS_TRACKING: Cell<bool> = const { Cell::new(false) };
+    /// The pop-up whose band the pointer is being followed out of.
+    static POPUP_TRACKING: Cell<isize> = const { Cell::new(0) };
+}
+
+/// A pop-up's band: the pointer to its interface (held while pressed). The
+/// band doesn't take the keyboard: the page keeps it, as before.
+fn popup_mouse(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
+    let keys = (wparam.0 & 0xFFFF) as u32;
+    let p = POINT { x: lo(lparam.0), y: hi(lparam.0) };
+    let ev = match msg {
+        WM_MOUSEMOVE => Mouse::Move,
+        WM_LBUTTONDOWN => Mouse::Down(Button::Left),
+        WM_RBUTTONDOWN => Mouse::Down(Button::Right),
+        WM_MBUTTONDOWN => Mouse::Down(Button::Middle),
+        WM_LBUTTONUP => Mouse::Up(Button::Left),
+        WM_RBUTTONUP => Mouse::Up(Button::Right),
+        WM_MBUTTONUP => Mouse::Up(Button::Middle),
+        WM_LBUTTONDBLCLK => Mouse::Double(Button::Left),
+        WM_RBUTTONDBLCLK => Mouse::Double(Button::Right),
+        WM_MBUTTONDBLCLK => Mouse::Double(Button::Middle),
+        WM_MOUSELEAVE => {
+            POPUP_TRACKING.with(|t| t.set(0));
+            Mouse::Leave
+        }
+        _ => return,
+    };
+    if !matches!(ev, Mouse::Leave) && POPUP_TRACKING.with(|t| t.replace(hwnd.0 as isize)) != hwnd.0 as isize {
+        let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+        unsafe {
+            let _ = TrackMouseEvent(&mut tme);
+        }
+    }
+    unsafe {
+        match ev {
+            Mouse::Down(_) | Mouse::Double(_) => {
+                SetCapture(hwnd);
+            }
+            Mouse::Up(_) if keys & (0x0001 | 0x0002 | 0x0010) == 0 => {
+                let _ = ReleaseCapture();
+            }
+            _ => {}
+        }
+    }
+    with_app(|app| app.popup_mouse(hwnd, ev, p, keys));
 }
 
 /// Settings' window drawn by blumi: the pointer to its interface.

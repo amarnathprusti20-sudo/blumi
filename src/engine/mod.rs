@@ -42,9 +42,6 @@ use windows::{
 
 pub type ViewId = u64;
 
-/// Pages the UI and settings views may show. Anything else is refused.
-pub const UI_ORIGIN: &str = "https://blumi.example/";
-
 /// A key press seen while a view had focus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyPress {
@@ -70,9 +67,6 @@ pub enum ViewEvent {
     /// A JSON message posted by the page (a web page's only from its top
     /// document, and only read for the blocker's hide rules).
     Message(String),
-    /// A message from blumi's own Settings page open in a tab: its top
-    /// document is blumi://settings, as WebView2 itself reports it.
-    SettingsMessage(String),
     /// A new document started in the view's top frame.
     DocStart,
     /// The page's renderer went away (crash, killed).
@@ -104,15 +98,6 @@ pub struct Profile {
     pub name: String,
     /// Kept in memory only (InPrivate).
     pub private: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ViewKind {
-    /// A web page tab.
-    Page,
-    /// blumi's own pages (UI, settings): get web messages, stay on UI_ORIGIN,
-    /// no context menu or zoom.
-    Ui,
 }
 
 /// Where a view is drawn.
@@ -240,13 +225,6 @@ pub fn is_settings_page(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     let rest = lower.strip_prefix("blumi://settings").unwrap_or("x");
     rest.is_empty() || rest.starts_with(['/', '?', '#'])
-}
-
-impl View {
-    /// The address the view's top document is on, as WebView2 has it.
-    pub fn source(&self) -> String {
-        unsafe { take_string(|p| self.webview.Source(p)) }
-    }
 }
 
 fn take_string(get: impl FnOnce(*mut PWSTR) -> Result<()>) -> String {
@@ -403,21 +381,8 @@ impl Engine {
         Ok(Self { env })
     }
 
-    /// Start creating a view. `done` runs later, from the message loop, once
-    /// the view exists. The view starts hidden.
-    pub fn create_view(
-        &self,
-        parent: HWND,
-        id: ViewId,
-        kind: ViewKind,
-        host: Host,
-        sink: Rc<dyn Sink>,
-        done: impl FnOnce(Result<View>) + 'static,
-    ) -> Result<()> {
-        self.create_view_in(None, parent, id, kind, host, sink, done)
-    }
-
-    /// As `create_view`, in a WebView2 profile of its own: its own cookies
+    /// Start creating a view, hidden; `done` runs later, from the message
+    /// loop, once it exists. In a WebView2 profile of its own: its own cookies
     /// and site data (a space that keeps its own sign-ins), or, private,
     /// kept only in memory and gone with the last view in it. All profiles
     /// share this environment's browser process.
@@ -427,7 +392,6 @@ impl Engine {
         profile: Option<&Profile>,
         parent: HWND,
         id: ViewId,
-        kind: ViewKind,
         host: Host,
         sink: Rc<dyn Sink>,
         done: impl FnOnce(Result<View>) + 'static,
@@ -454,7 +418,7 @@ impl Engine {
                             .and_then(|comp| {
                                 unsafe { comp.SetRootVisualTarget(&visual)? };
                                 let controller = comp.cast()?;
-                                View::setup(controller, Some(comp), Some((visual, layer)), id, kind, sink)
+                                View::setup(controller, Some(comp), Some((visual, layer)), id, sink)
                             });
                         done(result);
                         Ok(())
@@ -470,7 +434,7 @@ impl Engine {
                     move |hr, controller| {
                         let result = hr
                             .and_then(|_| controller.ok_or_else(|| Error::from(E_POINTER)))
-                            .and_then(|c| View::setup(c, None, None, id, kind, sink));
+                            .and_then(|c| View::setup(c, None, None, id, sink));
                         done(result);
                         Ok(())
                     },
@@ -490,7 +454,6 @@ impl View {
         comp: Option<ICoreWebView2CompositionController>,
         visual: Option<(IDCompositionVisual2, IDCompositionVisual2)>,
         id: ViewId,
-        kind: ViewKind,
         sink: Rc<dyn Sink>,
     ) -> Result<Self> {
         let webview = unsafe { controller.CoreWebView2()? };
@@ -498,71 +461,7 @@ impl View {
 
         unsafe {
             controller.SetIsVisible(false)?;
-            let settings = webview.Settings()?;
-
-            if kind == ViewKind::Ui {
-                settings.SetAreDefaultContextMenusEnabled(false)?;
-                settings.SetIsZoomControlEnabled(false)?;
-                settings.SetIsStatusBarEnabled(false)?;
-                settings.SetAreDevToolsEnabled(cfg!(debug_assertions))?;
-                // Transparent where the UI page draws nothing: the page card shows through.
-                if let Ok(c2) = controller.cast::<ICoreWebView2Controller2>() {
-                    let _ = c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 0, R: 0, G: 0, B: 0 });
-                }
-                // A windowed UI page (Settings) draws its own title band:
-                // `app-region: drag` in its CSS moves the window.
-                if comp.is_none() {
-                    if let Ok(s9) = settings.cast::<ICoreWebView2Settings9>() {
-                        let _ = s9.SetIsNonClientRegionSupportEnabled(true);
-                    }
-                }
-
-                let s = sink.clone();
-                webview.add_WebMessageReceived(
-                    &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
-                        if let Some(args) = args {
-                            let json = take_string(|p| args.WebMessageAsJson(p));
-                            s.event(id, ViewEvent::Message(json));
-                        }
-                        Ok(())
-                    })),
-                    &mut token,
-                )?;
-
-                // Its renderer gone, a page of blumi's own comes straight back:
-                // the window is unusable without its tabs and address.
-                webview.add_ProcessFailed(
-                    &ProcessFailedEventHandler::create(Box::new(|wv, args| {
-                        if let (Some(wv), Some(args)) = (wv, args) {
-                            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
-                            args.ProcessFailedKind(&mut kind)?;
-                            if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
-                                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE
-                            {
-                                let _ = wv.Reload();
-                            }
-                        }
-                        Ok(())
-                    })),
-                    &mut token,
-                )?;
-
-                // blumi's own pages never leave their origin.
-                webview.add_NavigationStarting(
-                    &NavigationStartingEventHandler::create(Box::new(|_, args| {
-                        if let Some(args) = args {
-                            let uri = take_string(|p| args.Uri(p));
-                            if !uri.starts_with(UI_ORIGIN) {
-                                args.SetCancel(true)?;
-                            }
-                        }
-                        Ok(())
-                    })),
-                    &mut token,
-                )?;
-            } else {
-                Self::page_events(&webview, id, &sink)?;
-            }
+            Self::page_events(&webview, id, &sink)?;
 
             if let Some(comp) = &comp {
                 let s = sink.clone();
@@ -738,12 +637,7 @@ impl View {
                 &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
                     if let Some(args) = args {
                         let json = take_string(|p| args.WebMessageAsJson(p));
-                        let from = take_string(|p| args.Source(p));
-                        if is_settings_page(&from) {
-                            s.event(id, ViewEvent::SettingsMessage(json));
-                        } else {
-                            s.event(id, ViewEvent::Message(json));
-                        }
+                        s.event(id, ViewEvent::Message(json));
                     }
                     Ok(())
                 })),
@@ -1280,18 +1174,6 @@ impl View {
     /// Send a JSON message to the page (`window.chrome.webview` "message" event).
     pub fn post_json(&self, json: &str) -> Result<()> {
         unsafe { self.webview.PostWebMessageAsJson(&HSTRING::from(json)) }
-    }
-
-    /// Serve a local folder at `https://<host>/`.
-    pub fn map_folder(&self, host: &str, folder: &Path) -> Result<()> {
-        let wv3: ICoreWebView2_3 = self.webview.cast()?;
-        unsafe {
-            wv3.SetVirtualHostNameToFolderMapping(
-                &HSTRING::from(host),
-                &HSTRING::from(folder.as_os_str()),
-                COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS,
-            )
-        }
     }
 
     /// Tell WebView2 the parent window moved, so dropdowns and popups line up.

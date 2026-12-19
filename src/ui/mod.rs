@@ -301,6 +301,8 @@ pub struct Native {
     window_page: bool,
     /// Find Extensions, while a tab shows it.
     addons: Option<addons_page::AddonsPage>,
+    /// A pop-up window's band: what it shows (popup.js's `page` message).
+    band: Option<Value>,
 }
 
 /// A state value by key, as `P(k)` in app.js reads a setting.
@@ -384,6 +386,7 @@ impl Native {
             prefs: None,
             window_page: false,
             addons: None,
+            band: None,
         })
     }
 
@@ -393,6 +396,23 @@ impl Native {
         n.window_page = true;
         n.prefs = Some(prefs_page::PrefsPage::new(hwnd, n.text.ui_family(), false));
         Ok(n)
+    }
+
+    /// A pop-up window's band, drawn by blumi in place of popup.html.
+    pub fn new_band(comp: &Compositor, layer: &Layer, hwnd: windows::Win32::Foundation::HWND) -> windows::core::Result<Self> {
+        let mut n = Self::new(comp, layer, hwnd)?;
+        n.s = json!({});
+        n.band = Some(json!({}));
+        Ok(n)
+    }
+
+    /// What a pop-up's band shows: its site, title, padlock and whether the
+    /// window is maximised.
+    pub fn set_band(&mut self, v: Value) {
+        if self.band.as_ref() != Some(&v) {
+            self.band = Some(v);
+            self.dirty = true;
+        }
     }
 
     fn sidebar(&self) -> bool {
@@ -626,7 +646,7 @@ impl Native {
         self.spread_sync();
         self.bm_sync();
         self.prefs_sync();
-        if !self.window_page {
+        if !self.window_page && self.band.is_none() {
             self.addons_sync();
         }
         self.fx.borrow().busy.set(false);
@@ -648,7 +668,7 @@ impl Native {
             images.borrow_mut().use_device(ctx);
             let mut p = Painter::new(ctx, text, scale, theme.dark);
             let prefs = self.prefs.as_ref();
-            let f = Frame { addons: self.addons.as_ref(), window_page: self.window_page, prefs, s, t: &theme, hover: hover.as_ref(), pressed: pressed.as_ref(), fx, images, view: &view, typing, menu: self.menu.as_ref(), notice: self.notice.as_ref(), veils: self.veils.as_ref(), spread: self.spread.as_ref(), glance: self.glance.card.as_ref(), peek: self.peek.shown.as_ref(), bm: self.bm.as_ref(), w: vw, h: vh };
+            let f = Frame { band: self.band.as_ref(), addons: self.addons.as_ref(), window_page: self.window_page, prefs, s, t: &theme, hover: hover.as_ref(), pressed: pressed.as_ref(), fx, images, view: &view, typing, menu: self.menu.as_ref(), notice: self.notice.as_ref(), veils: self.veils.as_ref(), spread: self.spread.as_ref(), glance: self.glance.card.as_ref(), peek: self.peek.shown.as_ref(), bm: self.bm.as_ref(), w: vw, h: vh };
             f.paint(&mut p, &mut out);
             hits = std::mem::take(&mut p.hits);
             texts = p.texts.take();
@@ -1053,13 +1073,18 @@ impl Native {
                                 self.addons_do(&v)
                             }
                             // Settings' window's doors (settings.js's `win`).
-                            Part::Min | Part::Max | Part::Close if self.window_page => {
+                            Part::Min | Part::Max | Part::Close if self.window_page || self.band.is_some() => {
                                 let a = match pressed {
                                     Part::Min => "min",
                                     Part::Max => "max",
                                     _ => "close",
                                 };
-                                self.post(json!({"t": "prefsPage", "m": {"t": "win", "a": a}}));
+                                if self.band.is_some() {
+                                    // A pop-up's band (popup.js's `win`).
+                                    self.post(json!({"t": "win", "a": a}));
+                                } else {
+                                    self.post(json!({"t": "prefsPage", "m": {"t": "win", "a": a}}));
+                                }
                             }
                             Part::PeekRow(i) => {
                                 let i = *i;
